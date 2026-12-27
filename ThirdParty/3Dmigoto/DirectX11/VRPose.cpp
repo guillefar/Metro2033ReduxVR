@@ -5,6 +5,7 @@
 #endif
 #include "MuzzleParticleProfile.h"
 #include "VRPose.h"
+#include "MouseAim.h"
 #include "TrackedLaserOrigin.h"
 #include "MetroCrashDump.h"
 #if defined(METRO_MANUAL_RELOAD)
@@ -404,8 +405,15 @@ namespace {
 		return supportHand != VRMenu::LeftHandedActive();
 	}
 
+	// Keyboard and mouse mode. The native look update adds the pitch.
+	static std::atomic<float> sMousePitch{0.f};
+	static std::atomic<bool> sMouseSighted{false};
+
 	static vr::TrackedDeviceIndex_t GetGameplayControllerIndex(vr::ETrackedControllerRole role)
 	{
+		if (VRMenu::MouseAimActive())
+			return role == vr::TrackedControllerRole_LeftHand
+				? MouseAim::SupportDevice : MouseAim::WeaponDevice;
 		return sVRSystem->GetTrackedDeviceIndexForControllerRole(
 			PhysicalHandIsLeft(role == vr::TrackedControllerRole_LeftHand)
 				? vr::TrackedControllerRole_LeftHand : vr::TrackedControllerRole_RightHand);
@@ -2507,8 +2515,8 @@ namespace VRPose {
     {
         using MenuNames = BYTE* (__fastcall *)();
         using FindChild = BYTE* (__fastcall *)(void*, const void*);
-        const auto names = reinterpret_cast<MenuNames>(base + 0x6a3720)();
-        return group && names ? reinterpret_cast<FindChild>(base + 0x66c5a0)(group, names + nameOffset) : nullptr;
+        const auto names = ((MenuNames)(base + 0x6a3720))();
+        return group && names ? ((FindChild)(base + 0x66c5a0))(group, names + nameOffset) : nullptr;
     }
 
     static bool SelectedPracticeChapter(void* button, const BYTE* const* argument)
@@ -6723,7 +6731,8 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		if (role == vr::TrackedControllerRole_LeftHand) sChargerInputLeftIndex = idx;
 		if (role == vr::TrackedControllerRole_RightHand) sHealingInputRightIndex = idx;
 #endif
-		if (idx == vr::k_unTrackedDeviceIndexInvalid)
+		// Virtual hands have poses but no buttons.
+		if (idx == vr::k_unTrackedDeviceIndexInvalid || VRMenu::MouseAimActive())
 			return false;
 		return sVRSystem->GetControllerState(idx, out, sizeof(*out));
 	}
@@ -11104,8 +11113,8 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		sNativeFilterRecovery = {filterOwner, GetTickCount64() + 8000, hand};
 		ReleaseSRWLockExclusive(&sNativeFilterRecoveryLock);
 		using DispatchPlayerAction = bool (*)(void*, int, int, int);
-		const auto press = reinterpret_cast<DispatchPlayerAction>(base + 0x289F40);
-		const auto release = reinterpret_cast<DispatchPlayerAction>(base + 0x28A990);
+		const auto press = ((DispatchPlayerAction)(base + 0x289F40));
+		const auto release = ((DispatchPlayerAction)(base + 0x28A990));
 		auto* actions = static_cast<BYTE*>(player) + 0xE20;
 		constexpr int filterAction = 53;
 		constexpr int filterSource = 0x14; // Native action metadata, independent of key bindings.
@@ -13020,6 +13029,13 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		}
 		if (VRMenu::GetSettings().gamepadMode)
 			return ReadGamepadHeadAimState(pState);
+		if (VRMenu::MouseAimActive()) {
+			// Stay connected so a live switch raises no device prompt, but never
+			// change, so Metro keeps the keyboard and mouse as the active device.
+			*pState = {};
+			pState->dwPacketNumber = 1;
+			return ERROR_SUCCESS;
+		}
 		WORD pickupButtons=0;
 		WORD containerUse=0;
 #if defined(METRO_PHYSICAL_THROWABLES) && defined(METRO_CONTROLLER_GRIP_HANDS)
@@ -13800,6 +13816,9 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
     static bool ManualReloadHandsBusy();
 #endif
 #include "NativeVRGameplayPrompt.inl"
+	static void PollMouseAimKeys();
+	static void UpdateMouseAimInput();
+
 	void UpdateControllerInput()
 	{
 		// Install before any controller check: the Firing Range loader's
@@ -13862,6 +13881,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		if (gasMaskDispatchCountdown > 0)
 			InterlockedDecrement(&sGasMaskGestureDispatchCountdown);
 
+		PollMouseAimKeys();
 		vr::VRControllerState_t left, right;
 		vr::TrackedDeviceIndex_t leftDevice, rightDevice;
 		bool haveLeft = GetControllerState(vr::TrackedControllerRole_LeftHand, &left, leftDevice);
@@ -13948,6 +13968,8 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		UpdatePersistentChargerAttachment(haveLeft,haveRight);
 #endif
 		const bool gamepadMode = VRMenu::GetSettings().gamepadMode;
+		if (VRMenu::MouseAimActive())
+			UpdateMouseAimInput();
 		if (!haveLeft && !haveRight && !gamepadMode) {
 			sCraneRaisePressedAt.store(0, std::memory_order_relaxed);
 			sGripInteract.Cancel();
@@ -16135,6 +16157,11 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			sScopeNearEye = false;
 			return false;
 		}
+		if (VRMenu::MouseAimActive()) {
+			// The right mouse button brings the sights to the eye.
+			sWeaponNearFace = sScopeNearEye = sMouseSighted.load(std::memory_order_relaxed);
+			return sWeaponNearFace;
+		}
 		if (!sVRSystem || !sLastPolledPoseValid) {
 			sWeaponNearFace = false;
 			sScopeNearEye = false;
@@ -17753,8 +17780,8 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			const float kick = authoredCamera || authoredViewmodel ? 0.f : pitch;
 			// Use the existing tracked ADS verdict, including scope zoom. Only the
 			// kick multiplier changes. Neither mode changes aim or projectile spread.
-			const bool braced = kick != 0.f && (VRMenu::AimRecoilActive()
-				? InterlockedCompareExchange(&sAimingNow, 0, 0) != 0 : WeaponSupportGripHeld());
+			const bool braced = kick != 0.f && (VRMenu::MouseAimActive() || (VRMenu::AimRecoilActive()
+				? InterlockedCompareExchange(&sAimingNow, 0, 0) != 0 : WeaponSupportGripHeld()));
 			sGunKick.store({G->frame_no, TrackedRecoil::BracedPitch(kick, braced)},
 				std::memory_order_relaxed);
 		}
@@ -17942,6 +17969,15 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			pending == (float *)(sNativeFollowPlayer + 0xF4C);
 		const bool pitch = sNativeFollowPlayer && caller == sNativeFollowModule + 0x8FE717 &&
 			pending == (float *)(sNativeFollowPlayer + 0xF48);
+		// Head tracking replaces the native pitch below, which would discard the
+		// mouse. Hand Metro's own step (sensitivity and inversion included) to
+		// the weapon. Native pitch is positive downwards.
+		if (pitch && pending && VRMenu::MouseAimActive()) {
+			const float step = *pending * factor * multiplier;
+			if (std::isfinite(step))
+				sMousePitch.store(MouseAim::ClampPitch(sMousePitch.load(std::memory_order_relaxed) - step),
+					std::memory_order_relaxed);
+		}
 		// Defence retains most of each local yaw step while the child is
 		// attached. Use the ordinary yaw response for the VR controller in that
 		// phase while preserving the game's clamps and the separate HMD credit.
@@ -23856,8 +23892,8 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 
 	static void WriteGameplayADSFlag(void *weapon, bool aiming)
 	{
-		if (!weapon)
-			return;
+		if (!weapon || VRMenu::MouseAimActive())
+			return; // Metro's own right mouse button owns this state.
 		__try {
 			*(volatile unsigned char *)((BYTE *)weapon + 0x726) = aiming ? 1 : 0;
 		}
@@ -29269,7 +29305,7 @@ void RequestPracticeDraw(const WeaponNativeSnapshot& native, unsigned slot, cons
     auto* equipment = static_cast<BYTE*>(native.equipment);
     *reinterpret_cast<WORD*>(equipment + 0x6b0) = static_cast<WORD>(slot);
     equipment[0x6b2] = 1;
-    reinterpret_cast<tWeaponEquipmentCommit>(base + 0x502e00)(equipment, slot, 0xff, 1, 0, 1, 0, 0);
+    ((tWeaponEquipmentCommit)(base + 0x502e00))(equipment, slot, 0xff, 1, 0, 1, 0, 0);
 }
 
 bool EquipPracticeWeapon(BYTE* player, int index, bool preparing)
@@ -29607,7 +29643,7 @@ static void DispatchNativeButtonReload()
         const auto* dispatch=(*reinterpret_cast<const BYTE* const**>(machine))[0];
         if(dispatch<image+0x1000||dispatch>=image+0x9c0000)return;
         if(down)pressedWeapon=weapon;
-        reinterpret_cast<ManualReloadRuntime::Input>(dispatch)(machine,31,down?1:2,0);
+        ((ManualReloadRuntime::Input)(dispatch))(machine,31,down?1:2,0);
     }__except(EXCEPTION_EXECUTE_HANDLER){pressedWeapon=nullptr;}
 }
 static bool ManualReloadHandsBusy(){
@@ -30804,6 +30840,8 @@ static bool ManualReloadHandsBusy(){
 		LogInfo("VRPose aim: recentred - body heading (%.3f, %.3f) rad, controller centre (%.3f, %.3f)\n",
 			sBodyYaw, sBodyPitch, cy, cp);
 	}
+
+#include "MouseAimRuntime.inl"
 
 	// SteamVR has already recentered its own tracking origin when this runs.
 	// Refresh only state derived from that tracking coordinate system. Calling
@@ -32989,6 +33027,7 @@ static bool ManualReloadHandsBusy(){
 			renderPoses[vr::k_unTrackedDeviceIndex_Hmd].bPoseIsValid) {
 			memcpy(sFrameRenderPoses, renderPoses, sizeof(sFrameRenderPoses));
 			sFrameRenderPosesValid = true;
+			PublishMouseAimPoses();
 		} else {
 			sFrameRenderPosesValid = false;
 		}

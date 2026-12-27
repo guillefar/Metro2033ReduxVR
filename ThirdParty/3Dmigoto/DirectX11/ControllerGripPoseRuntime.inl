@@ -31,6 +31,18 @@ static void ResolveGripComponents(unsigned hand) {
         sPromptControllerStyles[hand].store(VRGameplayPrompt::Controller::Generic, std::memory_order_relaxed);
 #endif
     }
+    if (device == MouseAim::SupportDevice || device == MouseAim::WeaponDevice) {
+        // A virtual hand has no render model. All its named charts are the
+        // barrel axes, with the raw device keeping the legacy grip tilt.
+        if (source.dirty) {
+            float r[9];
+            MouseAim::DeviceFromAim(r);
+            const float chart[12] = { r[0],r[1],r[2],0, r[3],r[4],r[5],0, r[6],r[7],r[8],0 };
+            for (unsigned i = 0; i < 4; ++i) source.components[i].Store(kGripSpaces[i], chart, true);
+            source.dirty = false; source.retryAfter = 0;
+        }
+        return;
+    }
     if (!source.dirty) return;
     const ULONGLONG now = GetTickCount64();
     if (source.retryAfter && now < source.retryAfter) return;

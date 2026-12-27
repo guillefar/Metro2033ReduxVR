@@ -69,6 +69,7 @@ constexpr PickupMode ReadPickupModeValue(int value, PickupMode fallback)
 }
 
 struct Settings {
+	bool mouseAim; // Keyboard and mouse: ignore VR controllers, mouse Y aims the weapon.
 	RenderMode renderMode;
 	ScriptedSceneView scriptedSceneView;
 	bool hideScriptedArms;
@@ -157,6 +158,8 @@ float ResolutionScale();
 bool ExpandedVisibilityActive();
 bool ExpandedVisibilityChangePending();
 bool ManualReloadActive();
+bool MouseAimActive();
+void SetMouseAim(bool enabled);
 bool ManualReloadChangePending();
 bool SeatedModeActive();
 bool SeatedModeChangePending();

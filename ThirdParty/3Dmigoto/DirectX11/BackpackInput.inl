@@ -252,7 +252,7 @@ static void RefreshBackpackCompass()
         constexpr BYTE signature[] = {0x4c,0x8b,0xdc,0x55,0x41,0x57,0x48,0x83,0xec,0x68};
         const auto* function = base ? base + 0x1f8130 : nullptr;
         return function && !std::memcmp(function, signature, sizeof(signature))
-            ? reinterpret_cast<ReadBackpackGuide>(function) : nullptr;
+            ? ((ReadBackpackGuide)(function)) : nullptr;
     }();
     if (!read)
         return;

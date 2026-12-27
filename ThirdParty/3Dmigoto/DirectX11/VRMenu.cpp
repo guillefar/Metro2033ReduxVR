@@ -596,6 +596,7 @@ static bool WriteSettings(const Settings &s)
 		s.gamepadModeNextLaunch ? 1 : 0,
 		s.leftHandedMode ? 1 : 0,
 		s.swapAnalogSticks ? 1 : 0);
+	fprintf(f, "mouse_aim=%d\n", s.mouseAim ? 1 : 0);
 	fprintf(f, "height_offset_cm=%d\n", s.heightOffsetCm);
 	fprintf(f, "crouch_height_offset_cm=%d\n", s.crouchHeightOffsetCm);
 	fprintf(f, "seated_mode=%d\nworld_collision=%d\n",
@@ -815,6 +816,7 @@ void Initialize()
 		ReadBool(f, "brightness_correction", &sSettings.brightnessCorrection);
 		ReadBool(f, "expanded_visibility", &sSettings.expandedVisibility);
 		ReadBool(f, "gamepad_head_aim", &sSettings.gamepadModeNextLaunch);
+		ReadBool(f, "mouse_aim", &sSettings.mouseAim);
 		ReadBool(f, "manual_reload", &sSettings.manualReload);
 		ReadBool(f, "reload_help", &sSettings.reloadHelp);
 		ReadBool(f, "reload_trigger_grab", &sSettings.reloadTriggerGrab);
@@ -953,7 +955,18 @@ int CrouchHeightOffsetCm() { return sCrouchHeightOffsetCm.load(std::memory_order
 int HeadBobPercent() { return sHeadBobPercent.load(std::memory_order_relaxed); }
 bool AimRecoilActive() { return sAimRecoil.load(std::memory_order_relaxed); }
 bool WorldCollisionActive() { Initialize(); return sWorldCollisionActive.load(std::memory_order_relaxed); }
-bool ImmersivePickupsActive() { Initialize(); return sImmersivePickupsActive.load(std::memory_order_relaxed); }
+bool ImmersivePickupsActive() { Initialize(); return !MouseAimActive() && sImmersivePickupsActive.load(std::memory_order_relaxed); }
+bool MouseAimActive() { Initialize(); return sSettings.mouseAim && !sSettings.gamepadMode; }
+void SetMouseAim(bool enabled)
+{
+	Initialize();
+	sSettings.mouseAim = enabled;
+	// The practice range keeps its own temporary copy of the settings.
+	if (VRPose::PracticeRangeSessionActive()) {
+		sCampaignSettings.mouseAim = enabled;
+		sSaveFailed.store(!WriteSettings(sCampaignSettings), std::memory_order_relaxed);
+	} else Save();
+}
 Settings &MutableSettings() { Initialize(); return sSettings; }
 float ResolutionScale() { Initialize(); return sAppliedResolutionScale; }
 bool ExpandedVisibilityActive()
@@ -975,7 +988,7 @@ bool ManualReloadActive()
 {
 	Initialize();
 #if defined(METRO_MANUAL_RELOAD)
-	return !sSettings.gamepadMode && (sAppliedManualReload || VRPose::PracticeRangeSessionActive());
+	return !sSettings.gamepadMode && !sSettings.mouseAim && (sAppliedManualReload || VRPose::PracticeRangeSessionActive());
 #else
 	return false;
 #endif

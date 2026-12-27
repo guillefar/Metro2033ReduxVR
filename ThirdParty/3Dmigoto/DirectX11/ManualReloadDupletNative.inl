@@ -241,7 +241,7 @@ static void InstallSharedWeaponInput(){
     static const BYTE baseBytes[]={0x48,0x89,0x74,0x24,0x20,0x57,0x41,0x54,0x41,0x57,0x48,0x83,0xec,0x20};
     if(memcmp(image+0x2bfb80,inputBytes,sizeof(inputBytes))||memcmp(image+0x2a5270,baseBytes,sizeof(baseBytes)))return;
     sharedInputImage=image;
-    baseWeaponInput=reinterpret_cast<ManualReloadRuntime::Input>(image+0x2a5270);
+    baseWeaponInput=((ManualReloadRuntime::Input)(image+0x2a5270));
     SIZE_T hook=0;
     if(cHookMgr.Hook(&hook,reinterpret_cast<LPVOID*>(&originalSharedWeaponInput),
         const_cast<BYTE*>(image)+0x2bfb80,HookSharedWeaponInput)){

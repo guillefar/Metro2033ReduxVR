@@ -195,7 +195,7 @@ bool PracticeStartupVideoActive()
             return false;
         // Use the same predicate as Metro's native video-skip input handler.
         using Playing = bool (*)(const void*);
-        return reinterpret_cast<Playing>(base + 0x819090)(video);
+        return ((Playing)(base + 0x819090))(video);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }

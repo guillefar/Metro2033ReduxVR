@@ -760,7 +760,7 @@ static bool IsContainerShell(const void* owner,const void* shape){
     const auto* part=static_cast<const BYTE*>(owner);
     if(*reinterpret_cast<const WORD*>(part+0x28)!=1)return false;
     const auto table=*static_cast<const void* const* const*>(shape);
-    const auto type=reinterpret_cast<unsigned(*)(const void*)>(table[5]);
+    const auto type=((unsigned(*)(const void*))(table[5]));
     return table[5]==api.physics+0x7e260&&type(shape)==3;
 }
 

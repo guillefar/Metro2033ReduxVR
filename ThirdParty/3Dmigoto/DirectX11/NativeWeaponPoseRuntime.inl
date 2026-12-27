@@ -112,6 +112,13 @@ struct WeaponFitPose {
         if(!GetControllerAttachmentPoseHeadRelative(false,ControllerGripPose::Space::Aim,aim))return false;
         frame=ReadFitAnchor(false,palm);
         if(frame==HandCalibration::Frame::Wrist)return false;
+        if(VRMenu::MouseAimActive()){
+            // The virtual pose already is the barrel. A fit measured for a
+            // real controller would only turn it away from the mouse.
+            std::memcpy(barrel,aim,sizeof(aim));std::memcpy(base,aim,sizeof(aim));
+            fit={};fit.frame=HandCalibration::Frame::Wrist;
+            return true;
+        }
         if(!ControllerWeaponMount::AtGripPoint(aim,palm,barrel))return false;
         AcquireSRWLockShared(&sGripCalibrationLock);
         fit=sHandFits[PhysicalHandIsLeft(false)?0:1].preview;

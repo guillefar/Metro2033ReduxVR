@@ -47,6 +47,15 @@ static constexpr unsigned palmRows[] = {51, 51, 57, 54};
 static SRWLOCK contactLock = SRWLOCK_INIT;
 static Contact contact;
 static LONG dupletGripGeneration = -1;
+// Keyboard and mouse: this frame's native support hand, animation included.
+struct LiveHand {
+    unsigned frame = ~0u;
+    unsigned family = ~0u;
+    unsigned rows = 0;
+    float hand[12] = {};
+    float palette[72 * 4] = {};
+};
+static LiveHand live;
 static float dupletGrip[12];
 
 static unsigned Root(std::uintptr_t table, unsigned bones)
@@ -280,6 +289,14 @@ void ObserveNativeSupportHand(unsigned family, const float hand[12], const float
     using namespace NativeSupportGripRuntime;
     receiver = {};
     if (!ReadReceiver(receiver)) return;
+    if (VRMenu::MouseAimActive() && family < ARRAYSIZE(palmRows) && MountFinite(hand, 12)) {
+        const unsigned rows[] = {54, 60, 69, 63};
+        live.frame = G->frame_no;
+        live.family = family;
+        live.rows = rows[family];
+        memcpy(live.hand, hand, sizeof(live.hand));
+        memcpy(live.palette, palette + 4, live.rows * 4 * sizeof(float));
+    }
     if (!SameWeapon(pose.owner, receiver) || pose.family != family) pose = {};
     if (receiver.duplet || pose.ready || !receiver.idle || !ControllerGripPose::Rigid(hand)) return;
     const unsigned leftRows[] = {54, 60, 69, 63};
@@ -308,6 +325,8 @@ void ObserveNativeSupportHand(unsigned family, const float hand[12], const float
 bool HasNativeSupportHand(unsigned family)
 {
     using namespace NativeSupportGripRuntime;
+    if (VRMenu::MouseAimActive())
+        return receiver.frame == G->frame_no && live.frame == G->frame_no && live.family == family;
     return receiver.frame == G->frame_no && (receiver.duplet || (pose.ready && pose.family == family));
 }
 
@@ -315,6 +334,15 @@ bool ApplyNativeSupportHand(unsigned family, const float weaponAffine[12], float
 {
     using namespace NativeSupportGripRuntime;
     if (!HasNativeSupportHand(family)) return false;
+    if (VRMenu::MouseAimActive()) {
+        // Carry Metro's own two-handed hold, reloads included, with the gun.
+        float hand[12];
+        MountMultiply(weaponAffine, live.hand, hand);
+        if (!MountFinite(hand, 12)) return false;
+        memcpy(out, hand, sizeof(hand));
+        memcpy(palette + 4, live.palette, live.rows * 4 * sizeof(float));
+        return true;
+    }
     EquipmentSnapshot snapshot;
     if (!GetEquipmentSnapshot(snapshot, 1) || !snapshot.leftValid || !snapshot.rightValid)
         return false;

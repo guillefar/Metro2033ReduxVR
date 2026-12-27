@@ -24,9 +24,9 @@ static bool ReadLoad(BYTE* gun,Load& load,bool allowEmpty=false,const BYTE* owne
     const auto rounds=*reinterpret_cast<const unsigned*>(gun+0x448);
     const auto chamber=gun[0xb38];
     if(rounds>unsigned(INT_MAX)-chamber||(!allowEmpty&&!rounds&&!chamber))return false;
-    const auto* id=reinterpret_cast<Descriptor>(descriptor)(gun);
+    const auto* id=((Descriptor)(descriptor))(gun);
     if(!id)return false;
-    load={rounds,chamber,*id,setter==api.image+0x2c0a60?api.setMagazine:reinterpret_cast<SetLoaded>(setter)};
+    load={rounds,chamber,*id,setter==api.image+0x2c0a60?api.setMagazine:((SetLoaded)(setter))};
     return true;
 }
 

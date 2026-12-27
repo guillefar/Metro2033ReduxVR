@@ -414,7 +414,7 @@ void FrameAnalysisContext::Dump2DResourceImmediateCtx(ID3D11Texture2D *staging,
 	HRESULT hr = S_OK, dont_care;
 	wchar_t dedupe_filename[MAX_PATH];
 	wstring save_filename;
-	wchar_t *wic_ext = (stereo ? L".jps" : L".jpg");
+	const wchar_t *wic_ext = (stereo ? L".jps" : L".jpg");
 	size_t ext, save_ext;
 
 	save_filename = dedupe_tex2d_filename(staging, orig_desc, dedupe_filename, MAX_PATH, filename.c_str(), format);

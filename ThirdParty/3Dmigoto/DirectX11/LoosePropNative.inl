@@ -82,18 +82,18 @@ static bool Classify(const BYTE* actor,bool& kinematic){
     if(Pointer(table+0xc8)!=ph+0x5fda0||Pointer(table+0xd8)!=ph+0x5fd90
         ||Pointer(table+0x100)!=ph+0x5fb00||Pointer(table+0x188)!=ph+0x5fe50)return false;
     using Count=unsigned(*)(const void*);
-    if(reinterpret_cast<Count>(ph+0x5fda0)(actor)!=1||reinterpret_cast<Count>(ph+0x5fd90)(actor)!=0)return false;
-    const float mass=reinterpret_cast<float(*)(const void*)>(ph+0x5fb00)(actor);
+    if(((Count)(ph+0x5fda0))(actor)!=1||((Count)(ph+0x5fd90))(actor)!=0)return false;
+    const float mass=((float(*)(const void*))(ph+0x5fb00))(actor);
     if(!std::isfinite(mass)||mass<=0)return false;
     const void* shape=nullptr;
     using Shapes=unsigned(*)(const void*,const void**,unsigned,unsigned);
-    if(reinterpret_cast<Shapes>(ph+0x5ff50)(actor,&shape,1,0)!=1
+    if(((Shapes)(ph+0x5ff50))(actor,&shape,1,0)!=1
         ||!shape||Pointer(shape)!=ph+0x25d580)return false;
     BYTE shapeFlags=0;
-    if(reinterpret_cast<WorldCollisionQuery::ShapeFlags>(ph+0x7f8a0)(shape,&shapeFlags)!=&shapeFlags
+    if(((WorldCollisionQuery::ShapeFlags)(ph+0x7f8a0))(shape,&shapeFlags)!=&shapeFlags
         ||(shapeFlags&7)!=3)return false;
     BYTE flags=0;
-    if(reinterpret_cast<BYTE* (*)(const void*,BYTE*)>(ph+0x5fe50)(actor,&flags)!=&flags)return false;
+    if(((BYTE* (*)(const void*,BYTE*))(ph+0x5fe50))(actor,&flags)!=&flags)return false;
     kinematic=(flags&1)!=0;
     return true;
 }

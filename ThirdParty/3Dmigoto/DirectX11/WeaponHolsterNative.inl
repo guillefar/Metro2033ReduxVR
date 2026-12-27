@@ -197,7 +197,7 @@ static NativeAttachmentEnabled ResolveNativeAttachmentEnabled(const BYTE* base){
     static constexpr BYTE signature[]={0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10};
     const auto* target=base+0x2d0bb0;
     static const auto enabled=memcmp(target,signature,sizeof(signature))?nullptr:
-        reinterpret_cast<NativeAttachmentEnabled>(target);
+        ((NativeAttachmentEnabled)(target));
     return enabled;
 }
 

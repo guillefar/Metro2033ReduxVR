@@ -63,11 +63,11 @@ static bool ValidPose(const Transform& pose){
 static bool ActorInScene(const void* actor,const void* scene){
     const auto* table=actor?Pointer(actor):nullptr;
     return table==api.physics+0x25a8b0 && Pointer(table+0x30)==api.physics+0x5ff40
-        && reinterpret_cast<const void*(*)(const void*)>(api.physics+0x5ff40)(actor)==scene;
+        && ((const void*(*)(const void*))(api.physics+0x5ff40))(actor)==scene;
 }
 static bool DynamicFlags(const void* actor){
     BYTE flags=0;
-    return reinterpret_cast<BYTE*(*)(const void*,BYTE*)>(api.physics+0x5fe50)(actor,&flags)==&flags
+    return ((BYTE*(*)(const void*,BYTE*))(api.physics+0x5fe50))(actor,&flags)==&flags
         && !(flags&1);
 }
 static bool DynamicPart(const void* actor,const void* scene){
@@ -110,7 +110,7 @@ static bool CollectParts(Contact& contact){
         ||Pointer(table+0xd8)!=ph+0x5fd90||Pointer(table+0xe0)!=ph+0x5f160
         ||Pointer(table+0x100)!=ph+0x5fb00||Pointer(ph+0x258970+0x30)!=ph+0x47c00)return false;
 
-    contact.gripMass=reinterpret_cast<float(*)(const void*)>(ph+0x5fb00)(contact.actor);
+    contact.gripMass=((float(*)(const void*))(ph+0x5fb00))(contact.actor);
     if(!std::isfinite(contact.gripMass)||contact.gripMass<=0)return false;
     float mass[MaxRagdollParts]={contact.gripMass};
     float supportedMass[MaxRagdollParts]={contact.gripMass};
@@ -121,15 +121,15 @@ static bool CollectParts(Contact& contact){
     for(unsigned i=0;i<contact.partCount;++i){
         const auto& part=contact.parts[i];
         void* constraints[MaxRagdollParts];
-        const unsigned count=reinterpret_cast<Count>(ph+0x5fd90)(part.actor);
-        if(count>MaxRagdollParts||reinterpret_cast<GetEntries>(ph+0x5f160)(
+        const unsigned count=((Count)(ph+0x5fd90))(part.actor);
+        if(count>MaxRagdollParts||((GetEntries)(ph+0x5f160))(
                 part.actor,constraints,count,0)!=count)return false;
         for(unsigned j=0;j<count;++j){
             const auto* constraint=constraints[j];
             if(!constraint||Pointer(constraint)!=ph+0x258970)return false;
             void* first=nullptr;
             void* second=nullptr;
-            reinterpret_cast<GetActors>(ph+0x47c00)(constraint,&first,&second);
+            ((GetActors)(ph+0x47c00))(constraint,&first,&second);
             if(first!=part.actor&&second!=part.actor)return false;
             auto* neighbor=first==part.actor?second:first;
             if(!neighbor||std::any_of(contact.parts,contact.parts+contact.partCount,
@@ -137,14 +137,14 @@ static bool CollectParts(Contact& contact){
             if(!DynamicPart(neighbor,contact.scene))continue;
 
             void* shapes[MaxRagdollParts];
-            const unsigned shapeCount=reinterpret_cast<Count>(ph+0x5fda0)(neighbor);
-            if(shapeCount>MaxRagdollParts||reinterpret_cast<GetEntries>(ph+0x5ff50)(
+            const unsigned shapeCount=((Count)(ph+0x5fda0))(neighbor);
+            if(shapeCount>MaxRagdollParts||((GetEntries)(ph+0x5ff50))(
                     neighbor,shapes,shapeCount,0)!=shapeCount)return false;
             for(unsigned k=0;k<shapeCount;++k){
                 const Part candidate{neighbor,static_cast<const BYTE*>(shapes[k])};
                 if(!OwnsPart(candidate,contact))continue;
                 if(contact.partCount==MaxRagdollParts)return false;
-                const float neighborMass=reinterpret_cast<float(*)(const void*)>(ph+0x5fb00)(neighbor);
+                const float neighborMass=((float(*)(const void*))(ph+0x5fb00))(neighbor);
                 validMasses=validMasses&&std::isfinite(neighborMass)&&neighborMass>0.f;
                 if(validMasses){
                     mass[contact.partCount]=neighborMass;
@@ -206,10 +206,10 @@ static bool Apply(const Contact& c,bool shared){
         Transform pose,centre;
         Vec linear,angular;
         const auto* ph=api.physics;
-        if(reinterpret_cast<Pose>(ph+0x5f320)(c.actor,&pose)!=&pose
-            ||reinterpret_cast<Pose>(ph+0x5f0a0)(c.actor,&centre)!=&centre
-            ||reinterpret_cast<Velocity>(ph+0x5fae0)(c.actor,&linear)!=&linear
-            ||reinterpret_cast<Velocity>(ph+0x5f080)(c.actor,&angular)!=&angular
+        if(((Pose)(ph+0x5f320))(c.actor,&pose)!=&pose
+            ||((Pose)(ph+0x5f0a0))(c.actor,&centre)!=&centre
+            ||((Velocity)(ph+0x5fae0))(c.actor,&linear)!=&linear
+            ||((Velocity)(ph+0x5f080))(c.actor,&angular)!=&angular
             ||!ValidPose(pose)||!ValidPose(centre)
             ||!WorldCollisionQuery::Finite(linear)||!WorldCollisionQuery::Finite(angular))return false;
         const auto offset=Rotate(pose,c.local);
@@ -245,7 +245,7 @@ static bool Apply(const Contact& c,bool shared){
         distributed.y-=directSupport;
         auto gripAcceleration=distributed;
         gripAcceleration.y+=jointSupport*c.liftSupport[0]+directSupport*c.massToGripRatio;
-        const auto addForce=reinterpret_cast<Wrench>(ph+0x5cd30);
+        const auto addForce=((Wrench)(ph+0x5cd30));
         addForce(c.actor,&gripAcceleration,accelerationMode,true);
         for(unsigned i=1;i<c.partCount;++i){
             auto partAcceleration=distributed;
@@ -253,7 +253,7 @@ static bool Apply(const Contact& c,bool shared){
             addForce(c.parts[i].actor,&partAcceleration,accelerationMode,true);
         }
         const auto torque=Limited(Cross(arm,Mul(gripAcceleration,c.gripMass)),450.f);
-        reinterpret_cast<Wrench>(ph+0x5ce60)(c.actor,&torque,forceMode,true);
+        ((Wrench)(ph+0x5ce60))(c.actor,&torque,forceMode,true);
         return true;
     }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
@@ -262,8 +262,8 @@ static void Drive(void* scene){
     __try {
         const unsigned enabled=active.load(std::memory_order_relaxed);
         if(!enabled)return;
-        const auto lock=reinterpret_cast<WorldCollisionQuery::Lock>(api.physics+0x694a0);
-        const auto unlock=reinterpret_cast<WorldCollisionQuery::Unlock>(api.physics+0x69580);
+        const auto lock=((WorldCollisionQuery::Lock)(api.physics+0x694a0));
+        const auto unlock=((WorldCollisionQuery::Unlock)(api.physics+0x69580));
         const DWORD now=GetTickCount();
         unsigned keep=enabled;
         bool locked=false;
@@ -361,7 +361,7 @@ static bool Find(const WorldCollisionNative::Context& native,const void* other,c
         if(!WorldCollisionQuery::Query(native.scene,solids,probe,pose,Mul(palmToContact,1.f/distance),
             distance,0,obstacle,blocked)||blocked)return false;
     }
-    if(reinterpret_cast<Pose>(api.physics+0x5f320)(hit.actor,&pose)!=&pose||!ValidPose(pose))return false;
+    if(((Pose)(api.physics+0x5f320))(hit.actor,&pose)!=&pose||!ValidPose(pose))return false;
     const auto local=Rotate(pose,Sub(anchor,pose.p),true);
     if(!WorldCollisionQuery::Finite(local))return false;
     next={ref,Pointer(body+0x100),native.scene.object,hit.actor,shape,owner,local,anchor,GetTickCount(),scale,palmToContact};

@@ -19,7 +19,7 @@ static void ClearNativeGasMaskParticles(void* player)
         const auto* vtable = hud ? *reinterpret_cast<const BYTE* const*>(hud) : nullptr;
         if (!vtable || *reinterpret_cast<const BYTE* const*>(vtable + 0x138) != base + 0x2A08D0)
             return;
-        reinterpret_cast<void(*)(void*)>(base + 0x1F5C40)(player);
+        ((void(*)(void*))(base + 0x1F5C40))(player);
     } __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 

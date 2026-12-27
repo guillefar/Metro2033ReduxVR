@@ -28,10 +28,10 @@ static bool Qualified(){
         ||Pointer(base+0xa102c0+0x290)!=base+0x235230||Pointer(base+0xa2a220+0x290)!=base+0x235230
         ||Pointer(base+0xa102c0+0x2a0)!=base+0x2353a0||Pointer(base+0xa2a220+0x2a0)!=base+0x2353a0)
         return false;
-    native={reinterpret_cast<decltype(native.items)>(base+0x2355a0),
-        reinterpret_cast<decltype(native.release)>(base+0xa530),
-        reinterpret_cast<decltype(native.heap)>(base+0x63c7d0),
-        reinterpret_cast<decltype(native.free)>(base+0x63c870)};
+    native={((decltype(native.items))(base+0x2355a0)),
+        ((decltype(native.release))(base+0xa530)),
+        ((decltype(native.heap))(base+0x63c7d0)),
+        ((decltype(native.free))(base+0x63c870))};
     return true;
 }
 
