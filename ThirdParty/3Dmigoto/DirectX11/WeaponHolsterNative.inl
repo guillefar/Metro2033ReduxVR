@@ -440,7 +440,7 @@ static void* HookedWeaponPrimaryFallback(void* equipment,void* record,int flags,
 static void InstallWeaponHolsterNative(){
     static bool attempted=false;
     if(attempted)return;
-    BYTE* base=(BYTE*)GetModuleHandleA(NULL);
+    BYTE* base=(BYTE*)MetroLegacyImage();
     if(!base)return;
     sWeaponHolsterNativeBase=base;
     static const BYTE pick[]={0x44,0x89,0x44,0x24,0x18,0x53,0x57,0x41,0x55,0x48,0x83,0xEC,0x40};

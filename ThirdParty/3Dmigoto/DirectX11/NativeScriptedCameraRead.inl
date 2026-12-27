@@ -7,7 +7,7 @@ static NativeScriptedAssembly::CameraOwner ReadNativeScriptedCameraOwner(void *p
     using NativeScriptedAssembly::CameraOwner;
     if (separatePerformanceHands) *separatePerformanceHands = false;
     if (!sNativeScriptedCameraModule)
-        sNativeScriptedCameraModule = (BYTE *)GetModuleHandleA(NULL);
+        sNativeScriptedCameraModule = (BYTE *)MetroLegacyImage();
     __try {
         BYTE *base = sNativeScriptedCameraModule;
         static int supported = -1;

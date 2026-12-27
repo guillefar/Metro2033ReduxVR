@@ -167,5 +167,7 @@ namespace StereoSinglePass {
 	const char *ReportShaderCreation();
 
 	void ReportPatchStats();
+	// Patched, no clip position, already arrayed, failed.
+	void PatchCounts(unsigned out[4]);
 	void ReleaseAll();
 }

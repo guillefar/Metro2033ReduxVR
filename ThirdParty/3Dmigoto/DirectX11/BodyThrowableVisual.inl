@@ -10,7 +10,7 @@ void SetThrowableVisualReady(bool ready){InterlockedExchange(&sThrowableVisualRe
 
 // Exact direct getters and interface-relative fields measured in the supported
 // native executable. No game calls/writes, inventory enumeration or actor casts.
-static const BYTE* const sThrowableNativeBase=(const BYTE*)GetModuleHandleA(NULL);
+static const BYTE* const sThrowableNativeBase=(const BYTE*)MetroLegacyImage();
 static bool ReadThrowableStock(void* player,BodyThrowableDisplay::Stock* stock){
     const BYTE* base=sThrowableNativeBase;
     // Type0 is the actual knife, qualified against the native knife wheel and

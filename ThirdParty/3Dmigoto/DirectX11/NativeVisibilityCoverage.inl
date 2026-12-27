@@ -34,7 +34,7 @@ static uintptr_t __fastcall Build(void *out, const float *vp, unsigned mask)
 static void InstallNativeVisibilityCoverage()
 {
     using namespace VisibilityCoverageAdapter;
-    module = (BYTE *)GetModuleHandleA(NULL);
+    module = (BYTE *)MetroLegacyImage();
     static const BYTE prologue[] = {0x48,0x8B,0xC4,0x55,0x48,0x8D,0x68,0xA1,
         0x48,0x81,0xEC,0x90,0x00,0x00,0x00};
     const BYTE *call = module + 0x812B0F, *source = module + 0x812AFD;

@@ -248,7 +248,7 @@ static void RefreshBackpackCompass()
     // This is the same read used by Metro's native journal update. Dispatch
     // here on the input thread so its sector routing can take native references.
     static const auto read = []() -> ReadBackpackGuide {
-        const auto* base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+        const auto* base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
         constexpr BYTE signature[] = {0x4c,0x8b,0xdc,0x55,0x41,0x57,0x48,0x83,0xec,0x68};
         const auto* function = base ? base + 0x1f8130 : nullptr;
         return function && !std::memcmp(function, signature, sizeof(signature))

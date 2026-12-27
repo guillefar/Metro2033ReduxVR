@@ -5,7 +5,7 @@
         const BYTE* members[16]={};unsigned count=0,index=16;
     };
     static PlayerLaserNativeCache sPlayerLaserNativeCache;
-    static const BYTE* const sPlayerLaserNativeBase=(const BYTE*)GetModuleHandleA(NULL);
+    static const BYTE* const sPlayerLaserNativeBase=(const BYTE*)MetroLegacyImage();
 bool ReadOwnedPlayerLaserPose(float world[16],uintptr_t* playerIdentity) {
     if(playerIdentity)*playerIdentity=0;
     const BYTE* base=sPlayerLaserNativeBase;

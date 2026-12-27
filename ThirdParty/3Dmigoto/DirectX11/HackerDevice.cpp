@@ -11,6 +11,8 @@
 // Include before util.h (or any header that includes util.h) to get pretty
 // version of LockResourceCreationMode:
 #include "lock.h"
+#include "NextGenImage.h"
+#include "NextGenShaderAliases.h"
 
 #include "HackerDevice.h"
 #include "HookedDevice.h"
@@ -2951,7 +2953,7 @@ static void Hooked_MetroSetRenderResolution(unsigned width, unsigned height)
 {
 	static volatile LONG logged = 0;
 	const bool shouldLog = InterlockedIncrement(&logged) <= 24;
-	BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+	BYTE *base = (BYTE *)MetroLegacyImage();
 	BYTE *caller = (BYTE *)_ReturnAddress();
 	const SIZE_T callerRva = base && caller >= base ? (SIZE_T)(caller - base) : 0;
 	unsigned appliedInputWidth = width;
@@ -3006,12 +3008,74 @@ static void Hooked_MetroSetRenderResolution(unsigned width, unsigned height)
 	}
 }
 
+// Next-Gen derives every render target size from its base canvas in one
+// function, before any of them is allocated. Scale that canvas and let the
+// engine compute the rest, instead of rewriting texture sizes afterwards.
+typedef void (*tMetroSelectSize)();
+static tMetroSelectSize trampoline_NextGenSelectSize = NULL;
+
+static void Hooked_NextGenSelectSize()
+{
+	BYTE *base = NextGen::Image();
+	const auto caller = static_cast<BYTE *>(_ReturnAddress()) - base;
+	unsigned *canvas = reinterpret_cast<unsigned *>(base + NextGen::Rva::BaseCanvas);
+	const bool freshCanvas = caller == NextGen::Rva::SizeSelectorReturnA
+		|| caller == NextGen::Rva::SizeSelectorReturnB;
+	const unsigned width = canvas[0], height = canvas[1];
+	// The mode is latched from its default before user.cfg is applied, so TSR
+	// stays on whatever the setting says. TSR, DLSS and FSR reproject a single
+	// mono history. Select FXAA the way the engine falls back between modes: the
+	// option and the live mode together, immediately before sizing.
+	if (freshCanvas) {
+		if (BYTE *options = *reinterpret_cast<BYTE **>(base + NextGen::Rva::RenderOptions))
+			*reinterpret_cast<unsigned *>(options + 0x14) = 0;
+		*reinterpret_cast<unsigned *>(base + NextGen::Rva::UpscalerMode) = 0;
+	}
+	if (freshCanvas && width >= 640 && height >= 360) {
+		VRMenu::SetDetectedSceneResolution(width, height);
+		const float scale = VRMenu::EffectiveSceneResolutionScale();
+		if (scale > 1.0001f) {
+			canvas[0] = (unsigned)floorf(width * scale + 0.5f);
+			canvas[1] = (unsigned)floorf(height * scale + 0.5f);
+		}
+	}
+	trampoline_NextGenSelectSize();
+	static volatile LONG logged = 0;
+	if (InterlockedIncrement(&logged) <= 12) {
+		const unsigned *full = reinterpret_cast<unsigned *>(base + NextGen::Rva::FullCanvas);
+		NextGen::Log("canvas: game=%ux%u scaled=%ux%u render=%ux%u upscaler=%u caller=+0x%zX\n",
+			width, height, canvas[0], canvas[1], full[0], full[1],
+			*reinterpret_cast<unsigned *>(base + NextGen::Rva::UpscalerMode), (size_t)caller);
+	}
+}
+
+static void InstallNextGenSizeSelector()
+{
+	BYTE *function = NextGen::Image() + NextGen::Rva::SizeSelector;
+	static const BYTE expected[] = {
+		0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x56, 0x48, 0x8B, 0xEC, 0x48, 0x83, 0xEC, 0x70
+	};
+	if (memcmp(function, expected, sizeof(expected)) != 0) {
+		NextGen::Log("canvas: signature mismatch, native resolution kept\n");
+		return;
+	}
+	SIZE_T hookId = 0;
+	const DWORD err = cHookMgr.Hook(&hookId, (LPVOID *)&trampoline_NextGenSelectSize,
+		function, Hooked_NextGenSelectSize);
+	NextGen::Log("canvas: hook %s (err=0x%x)\n",
+		!err && trampoline_NextGenSelectSize ? "installed" : "FAILED", err);
+}
+
 static void InstallMetroResolutionSetterDiagnostic()
 {
 	static volatile LONG tried = 0;
 	if (InterlockedCompareExchange(&tried, 1, 0) != 0)
 		return;
-	BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+	if (NextGen::Active()) {
+		InstallNextGenSizeSelector();
+		return;
+	}
+	BYTE *base = (BYTE *)MetroLegacyImage();
 	if (!base)
 		return;
 	BYTE *fn = base + 0x839540;
@@ -3053,7 +3117,7 @@ static bool IsMetroSceneDepthAllocation(const D3D11_TEXTURE2D_DESC *desc,
 			D3D11_BIND_DEPTH_STENCIL)) !=
 			(D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_DEPTH_STENCIL))
 		return false;
-	BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+	BYTE *base = (BYTE *)MetroLegacyImage();
 	if (!base)
 		return false;
 	unsigned width = 0, height = 0;
@@ -3485,6 +3549,13 @@ fnv:
 			break;
 	}
 
+	if (NextGen::Active()) {
+		const UINT64 known = NextGenShaderAliases::ToLegacy(hash);
+		if (known != hash) {
+			LogInfo("  Next-Gen shader %016I64x is Legacy %016I64x\n", hash, known);
+			hash = known;
+		}
+	}
 	return hash;
 }
 

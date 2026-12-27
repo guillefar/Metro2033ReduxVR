@@ -1,5 +1,6 @@
 #pragma once
 #include <Windows.h>
+#include "NextGenImage.h"
 #include <cstring>
 #include "BackpackAmmo.h"
 #include "ManualReloadNativeProfile.h"
@@ -78,7 +79,7 @@ inline BackpackAmmo::Reserves ReadReserves(const BYTE* image, const BYTE* equipm
 // player and updated by task actions, including while the journal is closed.
 inline bool Read(Page& output, bool ammoPage)
 {
-    const auto* image = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+    const auto* image = reinterpret_cast<const BYTE*>(MetroLegacyImage());
     Page page{};
     if (!image) return false;
     __try {

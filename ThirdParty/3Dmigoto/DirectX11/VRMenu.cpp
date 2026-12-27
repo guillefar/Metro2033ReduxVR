@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "NextGenImage.h"
 #include "VRMenu.h"
 #include "CalibrationRows.h"
 #include "VRTips.h"
@@ -1997,7 +1998,7 @@ void CalibrationPreviewText(const char*& title,const char*& instruction,char (&v
 static float* FindGameGamma() {
     // Console-variable entry: name, type 0xb, value pointer (to the entry's own
     // value slot), min 0.5, max 1.5.
-    auto* base=reinterpret_cast<BYTE*>(GetModuleHandleA(nullptr));
+    auto* base=reinterpret_cast<BYTE*>(MetroLegacyImage());
     __try {
         const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS*>(base+reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
         const auto* section=IMAGE_FIRST_SECTION(nt);

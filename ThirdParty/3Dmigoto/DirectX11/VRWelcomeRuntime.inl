@@ -27,7 +27,7 @@ void ConfigureBackgroundPlay()
         CompatibilityLog("run_in_background=off\n");
         return;
     }
-    auto* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    auto* base = reinterpret_cast<BYTE*>(MetroLegacyImage());
     if (!base) return;
     // Inactive tick normally skips the renderer dispatch at vtable +0x1a0.
     static constexpr BYTE render[] = {
@@ -73,7 +73,7 @@ void ConfigureBackgroundPlay()
 void SkipStartupVideoIfRequested()
 {
     if (!sVRSystem || !IsStartupIntro() || !VRMenu::GetSettings().skipStartupVideo) return;
-    auto* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    auto* base = reinterpret_cast<BYTE*>(MetroLegacyImage());
     if (!base) return;
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);

@@ -117,7 +117,7 @@ static const NativeScriptedAssemblySnapshot &ReadNativeScriptedAssembly()
     }
     bool weaponRestrictionWithoutTarget = false;
     __try {
-        BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+        BYTE *base = (BYTE *)MetroLegacyImage();
         static int supported = -1;
         if (supported < 0) {
             static const BYTE pushSignature[] = {0x48,0x89,0x5c,0x24,0x20,0x55,0x48,0x83,0xec,0x40};

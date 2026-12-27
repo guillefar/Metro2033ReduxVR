@@ -261,7 +261,7 @@ static void HookedPhysicalNativeDeferred(void* component,const float* spin,float
 static bool InstallPhysicalNative(bool headOnly=false){
     static bool attempted=false;
     if(attempted)return sPhysicalNativeHeadOnly==headOnly&&InterlockedCompareExchange(&sPhysicalNativeReady,0,0)!=0;
-    attempted=true;BYTE* base=(BYTE*)GetModuleHandleA(nullptr);
+    attempted=true;BYTE* base=(BYTE*)MetroLegacyImage();
     if(!base)return false;
     static const BYTE launch[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x18,0x48,0x89,0x70,0x20};
     static const BYTE grenade[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x30};

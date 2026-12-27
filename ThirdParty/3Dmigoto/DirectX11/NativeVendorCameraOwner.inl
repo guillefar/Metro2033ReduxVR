@@ -62,7 +62,7 @@ static bool NativeVendorCameraOwnerHasCameraContribution(void *owner)
 		return false;
 	__try {
 		BYTE *ownerBytes = (BYTE *)owner;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base || *(void **)ownerBytes != base + 0xB7A760)
 			return false;
 		// Metro's trade/customize controller uses +0x1534 as the selected
@@ -131,7 +131,7 @@ static void InstallNativeVendorCameraOwner()
 	using namespace VendorCameraOwnerAdapter;
 	if (InterlockedCompareExchange(&sNativeVendorCameraOwnerInstalled, 0, 0) != 0)
 		return;
-	BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+	BYTE *base = (BYTE *)MetroLegacyImage();
 	if (!base)
 		return;
 	BYTE *activate = base + 0x42DDE0;

@@ -570,7 +570,7 @@ static void ManualReloadNativeHudUpdate(void* hud){ManualReloadRuntime::Tick(hud
 static void InstallManualReloadNative(){
     using namespace ManualReloadRuntime;
     if(attempted||!VRMenu::ManualReloadActive())return;
-    base=reinterpret_cast<BYTE*>(GetModuleHandleA(nullptr));if(!base)return;attempted=true;
+    base=reinterpret_cast<BYTE*>(MetroLegacyImage());if(!base)return;attempted=true;
     static const BYTE autoBytes[]={0x40,0x53,0x48,0x83,0xec,0x20,0x48,0x8b,0x01,0x48,0x8b,0xd9};
     static const BYTE autoOnDrawBytes[]={0x40,0x53,0x48,0x83,0xec,0x20,0x48,0x8b,0x01,0x48,0x8b,0xd9};
     static const BYTE dupletDryReloadCall[]={0xe8,0x7e,0x94,0xf7,0xff};

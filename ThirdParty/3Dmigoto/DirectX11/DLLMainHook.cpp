@@ -1,4 +1,5 @@
 #include "DLLMainHook.h"
+#include "NextGenImage.h"
 
 #include "HookedDXGI.h"
 #include "D3D11Wrapper.h"
@@ -93,7 +94,7 @@ static void SelectMetroOptionsIndex()
 			&& archive.nFileSizeLow != 12094497 && archive.nFileSizeLow != 12094573
 			&& archive.nFileSizeLow != 12094543))
 		return;
-	auto *image = reinterpret_cast<BYTE *>(GetModuleHandleW(nullptr));
+	auto *image = reinterpret_cast<BYTE *>(MetroLegacyImage());
 	const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS64 *>(image
 		+ reinterpret_cast<const IMAGE_DOS_HEADER *>(image)->e_lfanew);
 	if (nt->FileHeader.TimeDateStamp != 0x5411a479

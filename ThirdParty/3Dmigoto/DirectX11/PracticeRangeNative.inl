@@ -53,7 +53,7 @@ bool PracticeProfileReady()
 
 bool QueuePracticeCommand(const char* command)
 {
-    auto* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    auto* base = reinterpret_cast<BYTE*>(MetroLegacyImage());
     if (!base)
         return false;
     __try {
@@ -118,7 +118,7 @@ void InstallPracticeLoadingNarrationHook()
 {
     if (sNativeSoundStart)
         return;
-    auto* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    auto* base = reinterpret_cast<BYTE*>(MetroLegacyImage());
     if (!base)
         return;
     constexpr BYTE soundStart[] = {
@@ -154,7 +154,7 @@ void InstallPracticeLoadingNarrationHook()
 
 bool PracticeTrackActive(const char* expected, size_t length)
 {
-    const auto* base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+    const auto* base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
     if (!base)
         return false;
     __try {
@@ -184,7 +184,7 @@ bool PracticeTitleLoaded()
 
 bool PracticeStartupVideoActive()
 {
-    const auto* base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+    const auto* base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
     if (!base || StampAge(&sFullscreenVideoFrame) > 3)
         return false;
     __try {
@@ -266,7 +266,7 @@ bool FindPracticeBooth(BYTE* base, float (&point)[3])
 
 bool LocatePracticeBooth()
 {
-    auto* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    auto* base = reinterpret_cast<BYTE*>(MetroLegacyImage());
     __try {
         return base && PracticeWorldIsMarket(base) && FindPracticeBooth(base, sPracticeBooth);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -375,7 +375,7 @@ void UpdatePracticeStartup()
         const auto now = GetTickCount64();
         if (now >= nextCheck) {
             nextCheck = now + 1000;
-            const auto* base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+            const auto* base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
             const bool rangeWorld = base &&
                 PracticeWorldIs(base, kPracticeChapterWorld, sizeof(kPracticeChapterWorld) - 1);
             if (rangeWorld && !reported)
@@ -386,7 +386,7 @@ void UpdatePracticeStartup()
     }
     if (session == PracticeChapterSession::Returning) {
         constexpr char title[] = "2033\\000";
-        const auto* base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+        const auto* base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
         if (GetTickCount64() - sPracticeChapterReturn >= 500 &&
                 IsNativeMainMenuActive() && PracticeWorldIs(base, title, sizeof(title) - 1)) {
             VRMenu::RestoreCampaignSettings();
@@ -478,7 +478,7 @@ WORD PracticeLoadingConfirmation()
     const bool loadingPhase = phase == PracticePhase::Loading || phase == PracticePhase::Arming;
     if (!loadingPhase && phase != PracticePhase::Arriving)
         return 0;
-    static const auto* base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+    static const auto* base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
     const bool panel = StampAge(&sLoadingScreenFrame) <= 3;
     const bool paused = NativeSimulationPaused();
     const bool market = base && PracticeWorldIsMarket(base);
@@ -550,7 +550,7 @@ void ArriveAtPracticeBooth(void* candidate)
         return;
     if (phase == PracticePhase::Arming && !sPracticeOpeningFinished.load(std::memory_order_acquire))
         return;
-    auto* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    auto* base = reinterpret_cast<BYTE*>(MetroLegacyImage());
     void* local = nullptr;
     if (!base || NativeSimulationPaused() || !PracticeWorldIsMarket(base) || !ResolveMetroPlayer(&local) ||
             local != candidate || IsNativeMainMenuActive())
@@ -601,7 +601,7 @@ bool PracticeRangeAtBooth()
     if (sPracticePhase.load(std::memory_order_acquire) != PracticePhase::AtRange ||
             !PracticeRangeSessionActive() || IsNativeMainMenuCached())
         return false;
-    static const auto* base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+    static const auto* base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
     return base && PracticeWorldIsMarket(base);
 }
 

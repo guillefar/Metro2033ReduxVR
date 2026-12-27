@@ -13,6 +13,7 @@
 // IDXGISwapChain4					1.5
 
 #include <d3d11_1.h>
+#include "NextGenImage.h"
 #include <intrin.h>
 
 #include "HookedDXGI.h"
@@ -852,7 +853,7 @@ static void (*sMetroSetDisplay)(BYTE *, unsigned, unsigned);
 static void MetroSetDisplay(BYTE *display, unsigned width, unsigned height)
 {
 	const HWND window = sMetroBorderlessWindow;
-	BYTE *base = (BYTE *)GetModuleHandleW(nullptr);
+	BYTE *base = (BYTE *)MetroLegacyImage();
 	if (window && display == base + 0xd044b0 &&
 		_ReturnAddress() == base + 0x7ed30d &&
 		*(HWND *)(display + 0x58) == window && display[0x25] &&
@@ -878,7 +879,7 @@ static BYTE * ConfigureMetroBackgroundWindow(DXGI_SWAP_CHAIN_DESC *desc)
 	if (!desc || desc->Windowed || !desc->OutputWindow || !VRMenu::GetSettings().runInBackground)
 		return nullptr;
 
-	auto *base = reinterpret_cast<BYTE *>(GetModuleHandleW(nullptr));
+	auto *base = reinterpret_cast<BYTE *>(MetroLegacyImage());
 	// Check the native Windowed load, activation guard and window handle
 	// load before touching the live flag. Never edit the saved display mode.
 	static constexpr BYTE windowed[] = { 0x0f,0xb6,0x05,0x92,0x68,0x51,0,0x49,0x8b,0x8e,0x30,3,0,0 };

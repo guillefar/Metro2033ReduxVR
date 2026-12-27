@@ -1,4 +1,6 @@
 #include "PneumaticAttachmentSpace.h"
+#include "NextGenImage.h"
+#include "NextGenTrace.h"
 #include "HealingGeometry.h"
 #if defined(METRO_SHARED_BODY_GRAB)
 #include "HealingRightGrip.h"
@@ -2107,6 +2109,7 @@ namespace VRPose {
 	}
 
 	static bool ReadNativeMenuMode(int *mode, int *previous);
+	static void ArmStartupExit();
 
 	// Frames since a stamp was published, clamped (999 = never / long ago).
 	static unsigned StampAge(volatile LONG *stamp)
@@ -2121,6 +2124,99 @@ namespace VRPose {
 	static volatile LONG sUILayerScreen = 0;
 	static bool sGBufferEverSeen = false;
 
+	static int sNextGenCaptureFrames = 0, sNextGenCaptureSet = 0;
+	static bool sNextGenGI = false, sNextGenMotionBlur = false, sNextGenDepthCulling = false;
+	namespace NextGenVisibility { static void SetDepthCulling(bool native); }
+
+	// Both effects reuse the previous frame through the engine's own mono camera
+	// and velocity target, which know nothing of the head or of the second eye.
+	// Off by default. F3 switches motion blur and F5 the GI live to compare, F2
+	// restores native depth culling (NextGenVisibility.inl), F4 saves what each
+	// eye received on three consecutive frames. Runs at Present, so a frame never
+	// sees both values.
+	static void UpdateNextGenTemporalEffects()
+	{
+		DWORD process = 0;
+		GetWindowThreadProcessId(GetForegroundWindow(), &process);
+		const bool focused = process == GetCurrentProcessId();
+		static bool held[5] = {};
+		const int keys[5] = { VK_F2, VK_F3, VK_F4, VK_F5, VK_F6 };
+		for (int i = 0; i < 5; ++i) {
+			const bool down = focused && (GetAsyncKeyState(keys[i]) & 0x8000) != 0;
+			if (down && !held[i]) {
+				if (i == 0) sNextGenDepthCulling = !sNextGenDepthCulling;
+				else if (i == 3) sNextGenGI = !sNextGenGI;
+				else if (i == 1) sNextGenMotionBlur = !sNextGenMotionBlur;
+				else if (i == 4) NextGen::RefreshObjects() = !NextGen::RefreshObjects();
+				else if (!sNextGenCaptureFrames && sNextGenCaptureSet < 12) {
+					++sNextGenCaptureSet;
+					sNextGenCaptureFrames = 3;
+				}
+				NextGen::Log("key F%d: depth_culling=%d motion_blur=%d ssgi=%d refresh_objects=%d capture=%d\n",
+					keys[i] - VK_F1 + 1, sNextGenDepthCulling, sNextGenMotionBlur, sNextGenGI,
+					(int)NextGen::RefreshObjects(), sNextGenCaptureSet);
+			}
+			held[i] = down;
+		}
+		NextGenTrace::Frame(sNextGenCaptureFrames > 0, sNextGenCaptureSet, 3 - sNextGenCaptureFrames);
+		NextGenVisibility::SetDepthCulling(sNextGenDepthCulling);
+		BYTE *base = NextGen::Image();
+		*reinterpret_cast<unsigned *>(base + NextGen::Rva::ScreenSpaceGI) = sNextGenGI ? 1 : 0;
+		*reinterpret_cast<unsigned *>(base + NextGen::Rva::MotionBlur) = sNextGenMotionBlur ? 1 : 0;
+	}
+
+	static void CaptureNextGenEyes(::ID3D11Device *device, ::ID3D11DeviceContext *context,
+		::ID3D11Texture2D *const eyes[2])
+	{
+		if (!sNextGenCaptureFrames)
+			return;
+		const int frame = 3 - sNextGenCaptureFrames--;
+		for (int eye = 0; eye < 2; ++eye) {
+			D3D11_TEXTURE2D_DESC desc;
+			eyes[eye]->GetDesc(&desc);
+			const UINT width = desc.Width, height = desc.Height;
+			desc.Usage = D3D11_USAGE_STAGING;
+			desc.BindFlags = desc.MiscFlags = 0;
+			desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> stage;
+			D3D11_MAPPED_SUBRESOURCE map = {};
+			if (FAILED(device->CreateTexture2D(&desc, nullptr, &stage))) return;
+			context->CopyResource(stage.Get(), eyes[eye]);
+			if (FAILED(context->Map(stage.Get(), 0, D3D11_MAP_READ, 0, &map))) return;
+			char name[96];
+			sprintf_s(name, "vr_capture_%d_%d_eye%d_%ux%u_fmt%d.raw", sNextGenCaptureSet, frame, eye,
+				width, height, (int)desc.Format);
+			FILE *file = nullptr;
+			if (fopen_s(&file, name, "wb") == 0 && file) {
+				for (UINT y = 0; y < height; ++y)
+					fwrite(static_cast<const BYTE *>(map.pData) + y * map.RowPitch, 4, width, file);
+				fclose(file);
+			}
+			context->Unmap(stage.Get(), 0);
+		}
+	}
+
+	// Every five seconds: frame rate, worst frame, live anti-aliasing mode and
+	// how many vertex shaders draw both eyes at once.
+	static void ReportNextGenPerformance(int mode)
+	{
+		static ULONGLONG start = 0, last = 0, worst = 0;
+		static unsigned frames = 0;
+		const ULONGLONG now = GetTickCount64();
+		if (!start) { start = last = now; return; }
+		if (now - last > worst) worst = now - last;
+		last = now;
+		++frames;
+		if (now - start < 5000) return;
+		unsigned counts[4] = {};
+		StereoSinglePass::PatchCounts(counts);
+		NextGen::Log("fps=%.1f worst=%llums menu_mode=%d cinema=%d upscaler=%u depth_culling=%d ssgi=%d mblur=%d stereo_vs=%u no_position=%u failed=%u\n",
+			frames * 1000.0 / (now - start), worst, mode, IsCinemaFrame() ? 1 : 0,
+			*reinterpret_cast<unsigned *>(NextGen::Image() + NextGen::Rva::UpscalerMode),
+			sNextGenDepthCulling, sNextGenGI, sNextGenMotionBlur, counts[0], counts[1], counts[3]);
+		start = now; worst = 0; frames = 0;
+	}
+
 	void UpdateCinemaFrame()
 	{
 		// Runs after Present N and decides for frame N+1; a stamp published
@@ -2128,9 +2224,18 @@ namespace VRPose {
 		int mode = -1, previous = -1;
 		ReadNativeMenuMode(&mode, &previous);
 		InterlockedExchange(&sNativeMenuModeCached, mode);
+		if (NextGen::Active())
+		{
+			UpdateNextGenTemporalEffects();
+			ReportNextGenPerformance(mode);
+		}
 		const bool introBefore = !sMainMenuSeen;   // for the UI-layer rule below
 		if (mode == 1)
 			sMainMenuSeen = true;
+		// Entering gameplay is normally armed by a controller confirm. The native
+		// mode also covers keyboard and mouse.
+		else if (NextGen::Active() && mode == 0 && sMainMenuSeen)
+			ArmStartupExit();
 		const unsigned panelAge = StampAge(&sLoadingScreenFrame);
 		const unsigned gbufAge = StampAge(&sGBufferFrame);
 		const unsigned sceneAge = StampAge(&sSceneRenderedFrame);
@@ -2527,7 +2632,7 @@ namespace VRPose {
                 return *reinterpret_cast<const WORD*>(key + 0xc) == sizeof(kPracticeChapterKey) - 1
                     && memcmp(key + 0x14, kPracticeChapterKey, sizeof(kPracticeChapterKey)) == 0;
             if (!button) return false;
-            const auto base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+            const auto base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
             auto* owner = ChapterMenuMethod(button, 0x1d0)(button);
             if (!owner || !base) return false;
             auto* group = *reinterpret_cast<BYTE**>(owner + 0x10);
@@ -2557,7 +2662,7 @@ namespace VRPose {
         sNativeChaptersActivate(menu, argument);
         if (!menu) return;
         __try {
-            const auto base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+            const auto base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
             if (!base) return;
             // The native list already filters locked rows. Update only the
             // practice row so Gamepad Head Aim sees the regular chapter list.
@@ -2638,7 +2743,7 @@ namespace VRPose {
         static bool attempted = false;
         if (attempted) return;
         attempted = true;
-        auto* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+        auto* base = reinterpret_cast<BYTE*>(MetroLegacyImage());
         constexpr BYTE handler[] = {0x40,0x53,0x48,0x83,0xec,0x20,0x48,0x8b,0x0d,0xf3,0xbf,0x69,0,0x48,0x8b,0xda};
         constexpr BYTE registration[] = {0x48,0x8d,0x0d,0x92,0x5a,0,0};
         if (!base || memcmp(base+0x665e30,handler,sizeof(handler)) ||
@@ -2911,7 +3016,7 @@ namespace VRPose {
 
 		if (sAutoControlPointers.empty())
 			return;
-		BYTE *module = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *module = (BYTE *)MetroLegacyImage();
 		for (AutoControlPointer &c : sAutoControlPointers) {
 			ULONGLONG value = 0;
 			SIZE_T got = 0;
@@ -3041,7 +3146,7 @@ namespace VRPose {
 			sFlashlightProbeHasMiddle = true;
 			FILE *file = NULL;
 			if (fopen_s(&file, "flashlight_differential.txt", "w") == 0 && file) {
-				HMODULE module = GetModuleHandleA(NULL);
+				HMODULE module = MetroLegacyImage();
 				const uintptr_t moduleBase = (uintptr_t)module;
 				unsigned runs = 0;
 				unsigned long long changed = 0;
@@ -5457,7 +5562,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 	static const BYTE* ChargerForDraw(void* player)
 	{
 		if (!player) return nullptr;
-		const BYTE* base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+		const BYTE* base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
 		__try {
 			const BYTE* equipment = *reinterpret_cast<const BYTE* const*>(static_cast<const BYTE*>(player) + 0xB70);
 			if (!equipment || (*reinterpret_cast<const BYTE* const* const*>(equipment))[0xC8/8] != base + 0x4F70D0)
@@ -7027,7 +7132,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 	static bool NativeSimulationPaused()
 	{
 		static const BYTE *const pause = []() -> const BYTE * {
-			const auto *image = reinterpret_cast<const BYTE *>(GetModuleHandleW(nullptr));
+			const auto *image = reinterpret_cast<const BYTE *>(MetroLegacyImage());
 			// Metro's input consumer checks these two flags before delivering actions.
 			static constexpr BYTE signature[] = {
 				0x80,0x3d,0xb7,0xd9,0x74,0x00,0x00,0x74,0x18,
@@ -7419,6 +7524,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		return G && frame != -1 && G->frame_no - unsigned(frame) <= 2;
 	}
 	static volatile LONG sStartupExitArmed = 0;
+	static void ArmStartupExit() { InterlockedExchange(&sStartupExitArmed, 1); }
 	static volatile LONG sLastWorldPlacedUIFrame = -1000;
 	static volatile LONG sWorldPlacedUIEverSeen = 0;
 	bool ReadCameraVec(DWORD_PTR offset, float out[3]);
@@ -7708,7 +7814,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 	{
 		using MountedTurretNative::Pointer;
 		if (!localPlayer) return nullptr;
-		const auto base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+		const auto base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
 		const auto player = static_cast<const BYTE*>(localPlayer);
 		__try {
 			const auto camera = Pointer(player + 0x640);
@@ -7773,7 +7879,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		using MountedTurretNative::Pointer;
 		int mode = -1;
 		if (!localPlayer || !ReadNativeMenuMode(&mode, nullptr) || mode != 0) return {};
-		const auto base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+		const auto base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
 		const auto player = static_cast<const BYTE*>(localPlayer);
 		__try {
 			auto owner = FindRailRideParent(RailRideActor(player + 0x118), base, monorail);
@@ -7809,7 +7915,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		using MountedTurretNative::Pointer;
 		crane = false;
 		if (!localPlayer) return {};
-		const auto base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+		const auto base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
 		__try {
 			const auto tick = *reinterpret_cast<const DWORD*>(base + 0xD076A4);
 			if (const auto camera = ReadCraneCamera(localPlayer)) {
@@ -7881,7 +7987,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 	static std::atomic<unsigned long long> sVestSequence{0};
 	static void StartVestSequence(CampaignVest::Sequence cue)
 	{
-		const auto base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+		const auto base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
 		const DWORD clock = *reinterpret_cast<const DWORD*>(base + 0xD076A4);
 		sVestSequence.store((static_cast<unsigned long long>(cue) << 32) | clock, std::memory_order_release);
 	}
@@ -7897,7 +8003,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static unsigned lastStep = ~0u;
 		auto sequence = sVestSequence.load(std::memory_order_acquire);
 		if (!sequence) return;
-		const auto base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+		const auto base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
 		const auto clock = *reinterpret_cast<const DWORD*>(base + 0xD076A4);
 		const unsigned step = (clock - DWORD(sequence)) / 200;
 		const auto cue = static_cast<CampaignVest::Sequence>(sequence >> 32);
@@ -8315,7 +8421,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 	static bool PatchMetroImport(const char *dllName, const char *functionName,
 		void *replacement, void **original)
 	{
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return false;
 		const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
@@ -8669,7 +8775,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		if (InterlockedCompareExchange(&sStarted, 1, 0) != 0)
 			return;
 		CreateThread(NULL, 0, [](LPVOID) -> DWORD {
-			HMODULE module = GetModuleHandleA(NULL);
+			HMODULE module = MetroLegacyImage();
 			if (!module)
 				return 0;
 			BYTE *base = (BYTE *)module;
@@ -8835,7 +8941,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		if (InterlockedCompareExchange(&sStarted, 1, 0) != 0)
 			return;
 		CreateThread(NULL, 0, [](LPVOID) -> DWORD {
-			HMODULE module = GetModuleHandleA(NULL);
+			HMODULE module = MetroLegacyImage();
 			if (!module)
 				return 0;
 			BYTE *base = (BYTE *)module;
@@ -8926,7 +9032,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 
 			static LONG dumped = 0;
 			if (handler && InterlockedCompareExchange(&dumped, 1, 0) == 0) {
-				HMODULE module = GetModuleHandleA(NULL);
+				HMODULE module = MetroLegacyImage();
 				DWORD64 imageBase = 0;
 				PRUNTIME_FUNCTION function = RtlLookupFunctionEntry(
 					(DWORD64)handler, &imageBase, NULL);
@@ -8957,7 +9063,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		if (tried)
 			return;
 		tried = true;
-		const BYTE *base = (const BYTE *)GetModuleHandleA(NULL);
+		const BYTE *base = (const BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -9226,7 +9332,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		if (!entries || !entryCount)
 			return;
 		sGasMaskMsvcrBase = (BYTE *)GetModuleHandleA("MSVCR110.dll");
-		sGasMaskMetroBase = (BYTE *)GetModuleHandleA(NULL);
+		sGasMaskMetroBase = (BYTE *)MetroLegacyImage();
 		if (!sGasMaskQueueVeh)
 			sGasMaskQueueVeh = AddVectoredExceptionHandler(1,
 				GasMaskQueueAccessHandler);
@@ -9275,7 +9381,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		MEMORY_BASIC_INFORMATION memory = {};
 		if (!VirtualQuery(page, &memory, sizeof(memory)))
 			return;
-		sGasMaskMetroBase = (BYTE *)GetModuleHandleA(NULL);
+		sGasMaskMetroBase = (BYTE *)MetroLegacyImage();
 		sGasMaskMsvcrBase = (BYTE *)GetModuleHandleA("MSVCR110.dll");
 		sGasMaskQueueGuardPage = page;
 		sGasMaskQueueGuardPageSize = pageSize;
@@ -9329,7 +9435,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		if (!VirtualQuery(page, &memory, sizeof(memory)))
 			return false;
 		sGasMaskMsvcrBase = (BYTE *)GetModuleHandleA("MSVCR110.dll");
-		sGasMaskMetroBase = (BYTE *)GetModuleHandleA(NULL);
+		sGasMaskMetroBase = (BYTE *)MetroLegacyImage();
 		sGasMaskQueueGuardPage = page;
 		sGasMaskQueueGuardPageSize = pageSize;
 		sGasMaskQueueGuardProtection = memory.Protect & ~PAGE_GUARD;
@@ -9365,7 +9471,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		FILE *file = NULL;
 		if (fopen_s(&file, "gas_mask_queue_access_trace.txt", "w") != 0 || !file)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		for (LONG i = 0; i < count; ++i) {
 			const GasMaskQueueAccessRecord &record = sGasMaskQueueAccessRecords[i];
 			char description[160] = {};
@@ -9457,7 +9563,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static LONG dumped = 0;
 		if (!player || InterlockedCompareExchange(&dumped, 1, 0) != 0)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)base;
@@ -9637,7 +9743,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
     static void InstallChargerInspection() {
         static bool attempted=false;
         if(attempted)return;
-        BYTE* base=reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+        BYTE* base=reinterpret_cast<BYTE*>(MetroLegacyImage());
         static const BYTE expected[]={
             0x48,0x8B,0x91,0x88,0xFD,0xFF,0xFF,0xF3,0x0F,0x10,0x51,0x50,0x33,0xC0,
             0x48,0x85,0xD2,0x74,0x09,0x48,0x81,0xC2,0x58,0xFF,0xFF,0xFF,0xEB,0x03,
@@ -9660,7 +9766,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 	{
 		static bool attempted = false;
 		if (attempted) return;
-		static BYTE* const base = (BYTE*)GetModuleHandleA(NULL);
+		static BYTE* const base = (BYTE*)MetroLegacyImage();
 		BYTE* function = base + 0x348B70;
 		// Full callback identity from the runtime-confirmed engine path.
 		static const BYTE expected[] = {
@@ -9696,7 +9802,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static bool installedOrFailed = false;
 		if (installedOrFailed)
 			return;
-		const BYTE *base = (const BYTE *)GetModuleHandleA(NULL);
+		const BYTE *base = (const BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -9746,7 +9852,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static bool installedOrFailed = false;
 		if (installedOrFailed || !trampoline_MetroPlayerActionQueue)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		BYTE *function = base ? base + 0x20F7D0 : NULL;
 		MEMORY_BASIC_INFORMATION memory = {};
 		if (!function
@@ -10007,7 +10113,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 			}
 			static LONG scannedGlobals = 0;
 			if (InterlockedCompareExchange(&scannedGlobals, 1, 0) == 0) {
-				BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+				BYTE *base = (BYTE *)MetroLegacyImage();
 				__try {
 					PIMAGE_DOS_HEADER dos = (PIMAGE_DOS_HEADER)base;
 					PIMAGE_NT_HEADERS64 nt = (PIMAGE_NT_HEADERS64)(
@@ -10050,7 +10156,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static bool installedOrFailed = false;
 		if (installedOrFailed || !trampoline_MetroPlayerActionQueue)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		BYTE *function = base ? base + 0x3E7620 : NULL;
 		static const BYTE expected[] = {
 			0x48, 0x89, 0x5C, 0x24, 0x18, 0x55, 0x41, 0x56, 0x41, 0x57,
@@ -10135,7 +10241,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static bool installedOrFailed = false;
 		if (installedOrFailed || !trampoline_MetroPlayerActionQueue)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		BYTE *function = base ? base + 0x20F9D0 : NULL;
 		static const BYTE expected[] = {
 			0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x6C, 0x24, 0x20,
@@ -10206,7 +10312,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static bool installedOrFailed = false;
 		if (installedOrFailed || !trampoline_MetroPlayerActionQueue)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		BYTE *function = base ? base + 0x3E7A00 : NULL;
 		static const BYTE expected[] = {
 			0x4C, 0x8B, 0xDC, 0x45, 0x89, 0x4B, 0x20, 0x89, 0x54, 0x24,
@@ -10261,7 +10367,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 			gesture ? "gesture" : "normal", actions, action, sourceButton,
 			flags, gate, caller);
 		static LONG dumped = 0;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (base && InterlockedCompareExchange(&dumped, 1, 0) == 0) {
 			FILE *file = NULL;
 			if (fopen_s(&file, "gas_mask_native_dispatch_0028B0F0_0028B6F0.bin",
@@ -10282,7 +10388,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static bool installedOrFailed = false;
 		if (installedOrFailed)
 			return;
-		const BYTE *base = (const BYTE *)GetModuleHandleA(NULL);
+		const BYTE *base = (const BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -10309,7 +10415,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static bool installedOrFailed = false;
 		if (installedOrFailed)
 			return;
-		const BYTE *base = (const BYTE *)GetModuleHandleA(NULL);
+		const BYTE *base = (const BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -10359,7 +10465,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static bool installedOrFailed = false;
 		if (installedOrFailed)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -10388,7 +10494,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		void *reference = NULL;
 		void *entity = NULL;
 		unsigned entityState = 0;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		__try {
 			reference = player ? *(void **)((BYTE *)player + 0x10A8) : NULL;
 			if (base && player) {
@@ -10420,7 +10526,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static bool installedOrFailed = false;
 		if (installedOrFailed)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -10452,7 +10558,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 			InterlockedExchange(&dumped, 0);
 			return;
 		}
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		void *equipment = NULL;
 		void **vtable = NULL;
 		void *actionMethod = NULL;
@@ -10557,7 +10663,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static bool installedOrFailed = false;
 		if (installedOrFailed)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -10615,7 +10721,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static bool mismatchLogged = false;
 		if (installedOrFailed)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -10649,7 +10755,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static bool mismatchLogged = false;
 		if (installedOrFailed)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -10703,7 +10809,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 	{
 		if (weaponOut)
 			*weaponOut = NULL;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return false;
 		void *candidates[kPneumaticWeaponRegistrySize + 2] = {};
@@ -10830,7 +10936,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 				&& QueryNativeChargerOut(player, &out, nullptr);
 			if (!NativeChargerInput::ShouldDispatch(chargerRequest, known, out))
 				return;
-			BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+			BYTE *base = (BYTE *)MetroLegacyImage();
 			static const BYTE expected[] = {
 				0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20,
 				0x48, 0x8B, 0xF9, 0x48, 0x8B, 0x89, 0x70, 0x0B, 0x00, 0x00
@@ -10870,7 +10976,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 	static bool ResolveMetroPlayer(void **playerOut)
 	{
 		if (playerOut) *playerOut = NULL;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return false;
 		void *player = NULL;
@@ -10899,13 +11005,15 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 	{
 		if (mode) *mode = -1;
 		if (previous) *previous = -1;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		const bool nextGen = NextGen::Active();
+		BYTE *base = nextGen ? NextGen::Image() : (BYTE *)MetroLegacyImage();
 		if (!base)
 			return false;
 		__try {
-			void *manager = *(void **)(base + 0xD01E50);
+			void *manager = *(void **)(base + (nextGen ? NextGen::Rva::FrontEndManager : 0xD01E50));
 			void **vtable = manager ? *(void ***)manager : NULL;
-			if (!vtable || vtable[0x128 / sizeof(void *)] != base + 0x21ACF0)
+			if (!vtable || vtable[0x128 / sizeof(void *)]
+				!= base + (nextGen ? NextGen::Rva::FrontEndModeSetter : 0x21ACF0))
 				return false;
 			BYTE *menuState = *(BYTE **)((BYTE *)manager + 0x8);
 			if (!menuState)
@@ -10921,7 +11029,11 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 
 	bool IsNativeMainMenuActive()
 	{
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		if (NextGen::Active()) {
+			int mode = -1;
+			return ReadNativeMenuMode(&mode, nullptr) && mode == 1;
+		}
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return false;
 		__try {
@@ -11084,7 +11196,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		},[](){
 			// Same native action/signature and input-thread queue as the accepted
 			// waist gesture. No new arbitrary-address or synthetic-fire interface.
-			const BYTE* base=reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+			const BYTE* base=reinterpret_cast<const BYTE*>(MetroLegacyImage());
 			static const BYTE expected[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,
 				0x48,0x8B,0xF9,0x48,0x8B,0x89,0x70,0x0B,0x00,0x00};
 			if(!base||memcmp(base+0x288EE0,expected,sizeof(expected)))return false;
@@ -11095,7 +11207,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 	static void StartNativeDepletedFilterReplacement(void* player, void* filterOwner, unsigned hand)
 	{
 		auto* mask = static_cast<BYTE*>(filterOwner);
-		const auto* base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+		const auto* base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
 		static constexpr BYTE pressSignature[] = {
 			0x44, 0x89, 0x4c, 0x24, 0x20, 0x44, 0x89, 0x44, 0x24, 0x18,
 			0x89, 0x54, 0x24, 0x10, 0x55, 0x53, 0x48, 0x8b, 0xec, 0x48, 0x83, 0xec, 0x58,
@@ -11518,7 +11630,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
             ||IsInventoryMenuHeld()||IsJournalPresented()||VRMenu::GetSettings().gamepadMode
             ||IsEquipmentCalibrationActive()||GetTickCount64()-sNightVisionRequestedAt>500
             ||!ResolveMetroPlayer(&player)||player!=requested)return;
-        const BYTE* base=(const BYTE*)GetModuleHandleW(nullptr);
+        const BYTE* base=(const BYTE*)MetroLegacyImage();
         __try {
             BYTE* equipment=*(BYTE**)((BYTE*)player+0xB70);
             if(!equipment||!*(const unsigned*)(equipment+0xE8))return;
@@ -12008,7 +12120,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static bool installedOrFailed = false;
 		if (installedOrFailed)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -12075,7 +12187,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static bool installedOrFailed = false;
 		if (installedOrFailed)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -12144,7 +12256,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static bool installedOrFailed = false;
 		if (installedOrFailed)
 			return;
-		const BYTE *base = (const BYTE *)GetModuleHandleA(NULL);
+		const BYTE *base = (const BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -12237,7 +12349,7 @@ static void QueueInteractionHaptic(unsigned role, GameplayHaptics::Interaction e
 		static bool installedOrFailed = false;
 		if (installedOrFailed)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		BYTE *function = base + 0x288FA0;
@@ -12818,7 +12930,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		static LONG started = 0;
 		if (InterlockedCompareExchange(&started, 1, 0) != 0)
 			return;
-		HMODULE module = GetModuleHandleA(NULL);
+		HMODULE module = MetroLegacyImage();
 		if (!module) return;
 		BYTE *base = (BYTE *)module;
 		IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)base;
@@ -12911,7 +13023,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		// The XInput consumer is split across adjacent unwind ranges. Dump the
 		// full contiguous body so the Y-bit test and action dispatch after the
 		// first range boundary can be disassembled offline.
-		HMODULE metroModule = GetModuleHandleA(NULL);
+		HMODULE metroModule = MetroLegacyImage();
 		if (metroModule) {
 			FILE *wide = NULL;
 			if (fopen_s(&wide, "flashlight_consumer_008F8A10_008F9210.bin", "wb") == 0
@@ -12935,7 +13047,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			DWORD64 imageBase = 0;
 			PRUNTIME_FUNCTION function = RtlLookupFunctionEntry(
 				(DWORD64)frames[i], &imageBase, NULL);
-			HMODULE metro = GetModuleHandleA(NULL);
+			HMODULE metro = MetroLegacyImage();
 			if (function && imageBase == (DWORD64)metro) {
 				const DWORD size = function->EndAddress - function->BeginAddress;
 				if (size > 0 && size <= 0x10000) {
@@ -17800,7 +17912,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 	{
 		if (InterlockedCompareExchange(&sNativeCameraObserverInstalled, 1, 1))
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		sNativeCameraOwnershipBase = base;
@@ -18308,11 +18420,17 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		return match;
 	}
 #include "NativeVisibilityCoverage.inl"
+#include "NextGenVisibility.inl"
+	static void NextGenVisibility::SetDepthCulling(bool native)
+	{
+		InterlockedExchange(&depthCulling, native ? 1 : 0);
+		InterlockedExchange(&narrowCamera, native ? 1 : 0);
+	}
 
 	static void InstallNativeStateFollow()
 	{
 		if (InterlockedCompareExchange(&sNativeStateFollowInstalled, 0, 0)) return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base) return;
 		static const BYTE look[] = { 0x48,0x8B,0xC4,0x55,0x57,0x48,0x8D,0x68,
 			0x98,0x48,0x81,0xEC,0x58,0x01,0x00,0x00 };
@@ -18439,7 +18557,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		if (!kDirectCameraConstructionProbeEnabled ||
 			InterlockedCompareExchange(&sDirectCameraProbeInstalled, 0, 0) != 0)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 
@@ -18644,7 +18762,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 	{
 		if (InterlockedCompareExchange(&sDirectMovementHeadingInstalled, 0, 0) != 0)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base) return;
 		BYTE *function = base + 0x28D110;
 		BYTE *call = base + 0x1F32C5;
@@ -18732,7 +18850,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 
 	static const BYTE *NativeCharacterControllerImage()
 	{
-		static const BYTE *image = reinterpret_cast<const BYTE *>(GetModuleHandleW(nullptr));
+		static const BYTE *image = reinterpret_cast<const BYTE *>(MetroLegacyImage());
 		return image;
 	}
 
@@ -19040,7 +19158,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		if (!kRoomscaleBodyFollowEnabled ||
 			InterlockedCompareExchange(&sRoomscaleBodyFollowInstalled, 0, 0) != 0)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		BYTE *nativeFunction = base + 0x7669A0;
@@ -19103,7 +19221,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		if (!kUpstreamCameraBasisProbeEnabled ||
 			InterlockedCompareExchange(&sUpstreamCameraBasisProbeInstalled, 0, 0) != 0)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 
@@ -19817,7 +19935,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		if (InterlockedExchange(&sWantModuleDump, 0) == 0)
 			return;
 
-		HMODULE base = GetModuleHandleA(NULL);
+		HMODULE base = MetroLegacyImage();
 		if (!base) {
 			LogInfo("VRPose dump: GetModuleHandle failed\n");
 			return;
@@ -20310,7 +20428,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		if (InterlockedCompareExchange(&sStage2State, 1, 0) != 0)
 			return;
 
-		HMODULE base = GetModuleHandleA(NULL);
+		HMODULE base = MetroLegacyImage();
 		if (!base) {
 			InterlockedExchange(&sStage2State, 3);
 			return;
@@ -20380,7 +20498,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		if (InterlockedCompareExchange(&sStage3State, 1, 0) != 0)
 			return;
 
-		HMODULE base = GetModuleHandleA(NULL);
+		HMODULE base = MetroLegacyImage();
 		if (!base) {
 			InterlockedExchange(&sStage3State, 3);
 			return;
@@ -20432,7 +20550,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			return;   // wait for stage 3
 
 		LONG s = InterlockedCompareExchange(&sStage4State, 0, 0);
-		HMODULE base = GetModuleHandleA(NULL);
+		HMODULE base = MetroLegacyImage();
 		if (!base)
 			return;
 
@@ -20517,7 +20635,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 
 	bool ReadCameraVec(DWORD_PTR offset, float out[3])
 	{
-		HMODULE base = GetModuleHandleA(NULL);
+		HMODULE base = MetroLegacyImage();
 		if (!base)
 			return false;
 		SIZE_T got = 0;
@@ -20554,7 +20672,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 
 	DWORD WINAPI PlayerHuntCollectThread(LPVOID)
 	{
-		HMODULE gameBase = GetModuleHandleA(NULL);
+		HMODULE gameBase = MetroLegacyImage();
 		const BYTE *cameraObj = (const BYTE *)gameBase + kCameraObjectRva;
 
 		float ref[3];
@@ -21479,7 +21597,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			return;   // camera still at the origin: menu or loading
 
 		if (phase == 0) {
-			sCovBase = (BYTE *)GetModuleHandleA(NULL);
+			sCovBase = (BYTE *)MetroLegacyImage();
 			if (!sCovBase)
 				return;
 			sCovBaseline.assign(kPageCount, 0);
@@ -22957,7 +23075,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 	{
 		if (!arrow || !LocalMotionControllerHelsing())
 			return false;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		unsigned __int64 vtable = 0;
 		float position[4] = {};
 		float camera[3] = {};
@@ -22994,7 +23112,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			InterlockedCompareExchange(&sMainCameraSourceWatchState, 1, 0) != 0)
 			return;
 
-		HMODULE base = GetModuleHandleA(NULL);
+		HMODULE base = MetroLegacyImage();
 		if (!base) {
 			InterlockedExchange(&sMainCameraSourceWatchState, 3);
 			return;
@@ -23051,7 +23169,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		if (!arrow || !IsFiring() || !LocalMotionControllerHelsing())
 			return false;
 
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		unsigned __int64 vtable = 0;
 		SIZE_T got = 0;
 		if (!base || !ReadProcessMemory(GetCurrentProcess(), arrow, &vtable,
@@ -23134,7 +23252,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			void *vtable = NULL;
 			__try { vtable = *(void **)destination; }
 			__except (EXCEPTION_EXECUTE_HANDLER) { vtable = NULL; }
-			const unsigned char *moduleBase = (const unsigned char *)GetModuleHandleA(NULL);
+			const unsigned char *moduleBase = (const unsigned char *)MetroLegacyImage();
 			const unsigned char *returnAddress = (const unsigned char *)_ReturnAddress();
 			const SIZE_T returnRva = (moduleBase && returnAddress >= moduleBase) ?
 				(SIZE_T)(returnAddress - moduleBase) : 0;
@@ -23182,7 +23300,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 	static void *LocalHelsingArrowPlayer(const void *arrow)
 	{
 		void *player = nullptr;
-		const auto base = reinterpret_cast<const BYTE *>(GetModuleHandleA(nullptr));
+		const auto base = reinterpret_cast<const BYTE *>(MetroLegacyImage());
 		if (!arrow || !base) return nullptr;
 		__try {
 			const auto bolt = static_cast<const BYTE *>(arrow);
@@ -23198,7 +23316,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 	static bool BracingHelsing()
 	{
 		const auto weapon = InterlockedCompareExchangePointer(&sTwoHandGripWeapon, nullptr, nullptr);
-		const auto base = reinterpret_cast<const BYTE *>(GetModuleHandleA(nullptr));
+		const auto base = reinterpret_cast<const BYTE *>(MetroLegacyImage());
 		__try {
 			return weapon && base && *static_cast<const BYTE *const *>(weapon) == base + 0xA67EC0;
 		}
@@ -23309,7 +23427,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 
 		if (!arrow || !ConsumeLocalHelsingArrow(arrow) || !LocalMotionControllerHelsing())
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		__try {
 			if (!base || *(unsigned __int64 *)arrow
 				!= (unsigned __int64)(base + 0xA0EB60))
@@ -23740,7 +23858,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			return;
 		sTried = true;
 
-		const unsigned char *base = (const unsigned char *)GetModuleHandleA(NULL);
+		const unsigned char *base = (const unsigned char *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const unsigned char expected[] = {
@@ -23808,7 +23926,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		if (tried)
 			return;
 		tried = true;
-		const unsigned char *base = (const unsigned char *)GetModuleHandleA(NULL);
+		const unsigned char *base = (const unsigned char *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const unsigned char expected[] = {
@@ -23968,7 +24086,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			return;
 		sTried = true;
 
-		const unsigned char *base = (const unsigned char *)GetModuleHandleA(NULL);
+		const unsigned char *base = (const unsigned char *)MetroLegacyImage();
 		if (!base)
 			return;
 
@@ -24267,7 +24385,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		const auto attacker = HapticEntity(hit);
 		if (nativeType == NativeHit::Shock && attacker && attacker != player) {
 			__try {
-				const auto *base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+				const auto *base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
 				const auto *visual = *reinterpret_cast<const BYTE *const*>(attacker + 0x100);
 				if (visual && *reinterpret_cast<const BYTE *const*>(visual) == base + 0xC0C310
 					&& WorldCollisionNative::ModelPrefix(
@@ -24286,7 +24404,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 	static bool NewVestExplosion(const BYTE *entity, const void *reference)
 	{
 		__try {
-			const auto base = reinterpret_cast<const BYTE *>(GetModuleHandleW(nullptr));
+			const auto base = reinterpret_cast<const BYTE *>(MetroLegacyImage());
 			if (*reinterpret_cast<const BYTE *const *>(entity) != base + 0xA85180 || entity[0x4DA] != 13)
 				return true;
 		}
@@ -25198,7 +25316,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		const bool firing = IsFiring();
 		const bool localShot = localPlayer && shooter == localPlayer;
 		const bool vestSource = localPlayer && shooter && !localShot && VestHaptics::Connected();
-		const auto base = reinterpret_cast<const BYTE *>(GetModuleHandleA(nullptr));
+		const auto base = reinterpret_cast<const BYTE *>(MetroLegacyImage());
 		const auto *weapon = playerOwner || (!shooter && firing) || vestSource
 			? HapticEntity(reinterpret_cast<const void *>(arg7)) : nullptr;
 		const auto nativeType = HapticWeaponType(base, weapon);
@@ -25736,7 +25854,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			static volatile LONG sHelsingWeaponLogged = 0;
 			if (InterlockedIncrement(&sHelsingWeaponLogged) <= 12) {
 				void **vtable = NULL;
-				BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+				BYTE *base = (BYTE *)MetroLegacyImage();
 				unsigned long long vtableRva = 0;
 				unsigned long long slots[6] = {};
 				__try {
@@ -25760,7 +25878,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			}
 			static volatile LONG sHelsingRegistryLogged = 0;
 			if (InterlockedIncrement(&sHelsingRegistryLogged) <= 4) {
-				BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+				BYTE *base = (BYTE *)MetroLegacyImage();
 				const LONG cursor = InterlockedCompareExchange(
 					&sPneumaticWeaponRegistryCursor, 0, 0);
 				LogInfo("VRPose Helsing: pneumatic registry cursor=%ld live=%p\n",
@@ -25954,7 +26072,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			|| InterlockedCompareExchange(&sShotPrepWatchMode, 0, 0) != 0)
 			return;
 
-		HMODULE base = GetModuleHandleA(NULL);
+		HMODULE base = MetroLegacyImage();
 		if (!base) {
 			InterlockedExchange(&sShotPrepWatchPending, 0);
 			return;
@@ -25980,7 +26098,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			return;
 		sTried = true;
 
-		const unsigned char *base = (const unsigned char *)GetModuleHandleA(NULL);
+		const unsigned char *base = (const unsigned char *)MetroLegacyImage();
 		if (!base) {
 			LogInfo("VRPose fire: inline hook - no module base\n");
 			return;
@@ -26299,7 +26417,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		}
 
 		if (InterlockedCompareExchange(&sFireProbeState, 1, 0) == 0) {
-			HMODULE base = GetModuleHandleA(NULL);
+			HMODULE base = MetroLegacyImage();
 			if (!base) {
 				InterlockedExchange(&sFireProbeState, 3);
 				return;
@@ -26724,7 +26842,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 	// flag, and skipping .text keeps the scan to a size worth diffing.
 	static bool HuntFindRegion()
 	{
-		HMODULE mod = GetModuleHandleA(NULL);
+		HMODULE mod = MetroLegacyImage();
 		if (!mod)
 			return false;
 		BYTE *b = (BYTE *)mod;
@@ -26856,7 +26974,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 						[](const ByteCand &a, const ByteCand &b) {
 							return (int)(a.hit - a.miss) > (int)(b.hit - b.miss);
 						});
-					HMODULE mod = GetModuleHandleA(NULL);
+					HMODULE mod = MetroLegacyImage();
 					const size_t show = top.size() < 10 ? top.size() : 10;
 					for (size_t i = 0; i < show; ++i) {
 						const DWORD rva = (DWORD)((sHuntBase + top[i].off) - (BYTE *)mod);
@@ -26877,7 +26995,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 
 	static void HuntReport()
 	{
-		HMODULE mod = GetModuleHandleA(NULL);
+		HMODULE mod = MetroLegacyImage();
 		static const char *kClassName[4] = { "null", "module", "heap", "other" };
 
 		// Rank by weight of evidence, best first, and show the score so a
@@ -26958,11 +27076,11 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 					sHuntBytes.size(), sHuntPtrs.size());
 				for (const ByteCand &c : sHuntBytes)
 					fprintf(report, "byte metro.exe+0x%X player=0x%02X scripted=0x%02X\n",
-						(DWORD)((sHuntBase + c.off) - (BYTE *)GetModuleHandleA(NULL)),
+						(DWORD)((sHuntBase + c.off) - (BYTE *)MetroLegacyImage()),
 						(unsigned)c.pval, (unsigned)c.sval);
 				for (const PtrCand &c : sHuntPtrs)
 					fprintf(report, "pointer metro.exe+0x%X playerClass=%u scriptedClass=%u\n",
-						(DWORD)((sHuntBase + c.off) - (BYTE *)GetModuleHandleA(NULL)),
+						(DWORD)((sHuntBase + c.off) - (BYTE *)MetroLegacyImage()),
 						(unsigned)c.pcls, (unsigned)c.scls);
 				fclose(report);
 				LogInfo("VRPose hunt: persisted differential to vr_control_state_candidates.txt\n");
@@ -27052,7 +27170,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		static const bool kWatchEnabled = false;
 		if (!kWatchEnabled)
 			return;
-		HMODULE mod = GetModuleHandleA(NULL);
+		HMODULE mod = MetroLegacyImage();
 		if (!mod)
 			return;
 		static const char *kClassName[4] = { "null", "module", "heap", "other" };
@@ -27293,7 +27411,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			return;
 		sTried = true;
 
-		const BYTE *base = (const BYTE *)GetModuleHandleA(NULL);
+		const BYTE *base = (const BYTE *)MetroLegacyImage();
 		if (!base) {
 			LogInfo("VRPose portal visibility: no module base; hook disabled\n");
 			return;
@@ -27348,7 +27466,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			return;
 		sTried = true;
 
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base) {
 			LogInfo("VRPose object visibility: no module base; bypass disabled\n");
 			return;
@@ -27434,7 +27552,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			return;
 		sTried = true;
 
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 
@@ -27561,7 +27679,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			&& InterlockedCompareExchange(&sRenderListRecorderTraceCaptured, 1, 0) == 0) {
 			void *frames[40] = {};
 			const USHORT count = CaptureStackBackTrace(0, ARRAYSIZE(frames), frames, NULL);
-			BYTE *moduleBase = (BYTE *)GetModuleHandleA(NULL);
+			BYTE *moduleBase = (BYTE *)MetroLegacyImage();
 			SIZE_T imageSize = 0;
 			if (moduleBase) {
 				const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)moduleBase;
@@ -27628,7 +27746,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		if (sTried)
 			return;
 		sTried = true;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -27664,7 +27782,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		if (sTried)
 			return;
 		sTried = true;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -27712,7 +27830,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		if (sTried)
 			return;
 		sTried = true;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -27760,7 +27878,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		if (sTried)
 			return;
 		sTried = true;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -27808,7 +27926,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		if (sTried)
 			return;
 		sTried = true;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -27866,7 +27984,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		void *frustum, void *matrix, void *cameraPos, void *sceneRoot,
 		int passId, int flags, void *output)
 	{
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		BYTE *returnAddress = (BYTE *)_ReturnAddress();
 		const bool mainWorldList = base && returnAddress == base + 0x812D80;
 		alignas(16) BYTE openFrustum[0x1A0] = {};
@@ -27903,7 +28021,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		if (sTried)
 			return;
 		sTried = true;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -27933,7 +28051,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		static bool logged = false;
 		if (logged)
 			return;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		// +0x647ED6 loads this global renderer pointer before dispatching the
@@ -27987,7 +28105,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		if (tried)
 			return;
 		tried = true;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		// +0x812AFD supplies the global world render matrix to Metro's native
@@ -28045,7 +28163,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		if (tried)
 			return;
 		tried = true;
-		BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+		BYTE *base = (BYTE *)MetroLegacyImage();
 		if (!base)
 			return;
 		static const BYTE expected[] = {
@@ -28134,7 +28252,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		tried = true;
 
 		static const BYTE visible[] = { 0xB8, 0x01, 0x00, 0x00, 0x00 }; // mov eax,1
-		BYTE *base = reinterpret_cast<BYTE *>(GetModuleHandleW(nullptr));
+		BYTE *base = reinterpret_cast<BYTE *>(MetroLegacyImage());
 		BYTE bytes[sizeof(kPointLightFaceDepthCheck)] = {};
 		SIZE_T read = 0;
 		if (!base || !ReadProcessMemory(GetCurrentProcess(), base + 0x824C49,
@@ -28275,7 +28393,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			return;
 		tried = true;
 
-		BYTE *base = reinterpret_cast<BYTE *>(GetModuleHandleW(nullptr));
+		BYTE *base = reinterpret_cast<BYTE *>(MetroLegacyImage());
 		static const BYTE call[] = {
 			0xE8, 0xEA, 0x80, 0x03, 0x00, 0x85, 0xC0 // +0x7F02A1: call +0x828390; test eax,eax
 		};
@@ -28385,7 +28503,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 				return;
 #endif
 			static const BYTE kSignature[8] = { 0xF3, 0x0F, 0x59, 0x1D, 0x92, 0xA4, 0x64, 0x00 };
-			const HMODULE exe = GetModuleHandleA(NULL);
+			const HMODULE exe = MetroLegacyImage();
 			BYTE *at = exe ? (BYTE *)exe + 0x69CC72 : NULL;
 			BYTE bytes[8] = {};
 			SIZE_T got = 0;
@@ -28441,7 +28559,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 			return;
 
 		const DWORD_PTR ends[] = { 0x83E124, 0x83EC78, 0x8408F6, 0x84134C };
-		const auto base = reinterpret_cast<BYTE *>(GetModuleHandleW(nullptr));
+		const auto base = reinterpret_cast<BYTE *>(MetroLegacyImage());
 		const auto from = selected ? sSunShadowRenderVerticalFov : sAlleyShadowLens;
 		const auto to = selected ? sAlleyShadowLens : sSunShadowRenderVerticalFov;
 		LONG original[4], next[4];
@@ -28497,7 +28615,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		};
 		static const BYTE kHorizontalCall[] = { 0xE8, 0xEA, 0x16, 0xDE, 0xFF };
 		static const BYTE kFarAspectInstruction[] = { 0xF3, 0x0F, 0x5E, 0x05, 0x3D, 0x1E, 0x4E, 0x00 };
-		BYTE *base = reinterpret_cast<BYTE *>(GetModuleHandleA(nullptr));
+		BYTE *base = reinterpret_cast<BYTE *>(MetroLegacyImage());
 		if (!base)
 			return;
 		BYTE *call = base + kHorizontalTangentCallRva;
@@ -28582,6 +28700,11 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 
 	void ForceWideCullingFov()
 	{
+		if (NextGen::Active()) {
+			if (VRMenu::ExpandedVisibilityActive())
+				NextGenVisibility::Install();
+			return;
+		}
 		ApplyLightCullingFov();
 		InstallSunShadowProjection();
 		UpdateAlleySunShadowLens();
@@ -28639,7 +28762,7 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 
 		if (rejected)
 			return;
-		HMODULE base = GetModuleHandleA(NULL);
+		HMODULE base = MetroLegacyImage();
 		if (!base)
 			return;
 
@@ -28874,6 +28997,10 @@ static int AvailableMeleePickup(const EquipmentSnapshot&,unsigned,float*);
 		const bool pauseMenuExpected =
 			InterlockedCompareExchange(&sPauseMenuExpected, 0, 0) != 0;
 		if (!gameplayStarted || pauseMenuExpected)
+			return;
+		// The native look hooks are not ported yet. Without them this would fall
+		// back to synthetic mouse input, which nothing cancels from the view.
+		if (NextGen::Active())
 			return;
 		// Self-driven input-device search; also sets the phase flags the two
 		// injection sites below honour.
@@ -29468,7 +29595,7 @@ bool PreparePracticeReserve(BYTE* player)
 bool PracticeWeaponDrawn(BYTE* player)
 {
 #if defined(METRO_WEAPON_HOLSTER)
-    static const auto* base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+    static const auto* base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
     WeaponNativeSnapshot native{};
     if (!ReadWeaponNative(player, &native, base) || !native.settled || native.kind != 0 ||
             native.state != 1 || !ReadPrimaryWeapon(native, native.kind))
@@ -30229,7 +30356,7 @@ static bool ManualReloadHandsBusy(){
 		if (kRetiredCameraProbesEnabled && f12Down && !sF12Down) {
 			const LONG slot = 3;
 			if (InterlockedCompareExchange(&sOwnershipProbeArmed, 0, 0) == 0) {
-				HMODULE base = GetModuleHandleA(NULL);
+				HMODULE base = MetroLegacyImage();
 				if (base) {
 					const DWORD_PTR rva = 0x7E09EC;
 					sProbeDr7 = kDr7Exec;
@@ -30249,7 +30376,7 @@ static bool ManualReloadHandsBusy(){
 		}
 		if (kRetiredCameraProbesEnabled && f9Down && !sF9Down) {
 			if (InterlockedCompareExchange(&sOwnershipProbeArmed, 0, 0) == 0) {
-				HMODULE base = GetModuleHandleA(NULL);
+				HMODULE base = MetroLegacyImage();
 				if (base) {
 					sProbeDr7 = kDr7Exec;
 					sProbeWatchAddress = InterlockedCompareExchangePointer(
@@ -30276,7 +30403,7 @@ static bool ManualReloadHandsBusy(){
 		}
 		if (kRetiredCameraProbesEnabled && f6Down && !sF6Down) {
 			if (InterlockedCompareExchange(&sOwnershipProbeArmed, 0, 0) == 0) {
-				HMODULE base = GetModuleHandleA(NULL);
+				HMODULE base = MetroLegacyImage();
 				if (base) {
 					sProbeDr7 = kDr7Exec;
 					sProbeWatchAddress = (BYTE *)base + 0x7EEAC6;
@@ -30296,7 +30423,7 @@ static bool ManualReloadHandsBusy(){
 		}
 		if (kRetiredCameraProbesEnabled && f5Down && !sF5Down) {
 			if (InterlockedCompareExchange(&sOwnershipProbeArmed, 0, 0) == 0) {
-				HMODULE base = GetModuleHandleA(NULL);
+				HMODULE base = MetroLegacyImage();
 				if (base) {
 					sProbeDr7 = kDr7Exec;
 					sProbeWatchAddress = (BYTE *)base + kCameraCommandRecorderRva;
@@ -32730,6 +32857,7 @@ static bool ManualReloadHandsBusy(){
 						context->CopyResource(sCompositorTexture[1], srcR);
 				}
 				DumpBothEyesOnce(device, context);
+				CaptureNextGenEyes(device, context, sCompositorTexture);
 			}
 			sEyeTextureValid[0] = sEyeTextureValid[1] = captureBackBuffers;
 			if (sLastPolledPoseValid) {

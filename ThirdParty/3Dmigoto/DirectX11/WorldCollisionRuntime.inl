@@ -39,7 +39,7 @@ static bool LoadCatalogue(){
 }
 static bool Initialize(){
     if(attempted)return ready;attempted=true;
-    game=reinterpret_cast<const BYTE*>(GetModuleHandleA(nullptr));
+    game=reinterpret_cast<const BYTE*>(MetroLegacyImage());
     physics=reinterpret_cast<const BYTE*>(GetModuleHandleA("PhysX3_x64.dll"));
     if(!game||!physics)return false;
     ready=LoadCatalogue();
@@ -250,7 +250,7 @@ static void Weapon(float affine[12],const float palm[12],unsigned long long gene
             // The cached weapon-affine update already limits this to live poses.
             AcquireSRWLockExclusive(&lock);
             WorldCollisionNative::Context weaponContext;
-            static const auto* image=reinterpret_cast<const BYTE*>(GetModuleHandleA(nullptr));
+            static const auto* image=reinterpret_cast<const BYTE*>(MetroLegacyImage());
             const auto* hud=static_cast<const BYTE*>(WeaponLocomotionNative::cache[1].hud);
             Vec unusedMinimum,unusedMaximum;
             if(!hud||!LoadCatalogue()||!WorldCollisionNative::ReadWeaponContext(weaponContext,image)
@@ -526,7 +526,7 @@ bool GetTrackedSurface(float head[3]) {
     const bool available=contextFrame==frame&&contextValid;
     if(available)source=native;
     ReleaseSRWLockShared(&lock);
-    static const auto* image=reinterpret_cast<const BYTE*>(GetModuleHandleA(nullptr));
+    static const auto* image=reinterpret_cast<const BYTE*>(MetroLegacyImage());
     static const auto* px=reinterpret_cast<const BYTE*>(GetModuleHandleA("PhysX3_x64.dll"));
     if(!px||(!available&&!WorldCollisionNative::Read(source,image,px)))return false;
     const auto cast=reinterpret_cast<WorldCollisionQuery::Raycast>(const_cast<BYTE*>(px)+0x76170);

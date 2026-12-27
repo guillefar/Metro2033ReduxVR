@@ -1,4 +1,7 @@
 #include "StereoSinglePass.h"
+#include "NextGenImage.h"
+#include "DxbcResourceSlots.h"
+#include "StereoAsmPatch.h"
 
 #include <d3dcompiler.h>
 #include <dxgi1_4.h>   // IDXGIAdapter3, for the video memory budget
@@ -497,6 +500,8 @@ namespace StereoSinglePass {
 		wchar_t *out, size_t outCount)
 	{
 		UINT64 key = Fnv1a64(bytecode, length, VariantCacheSalt());
+		if (NextGen::Active())
+			key ^= 0x4E47415332ull;   // assembly-patched variants, revision 2
 		key = Fnv1a64((const unsigned char *)kEyeCode, strlen(kEyeCode), key);
 		key ^= kVariantCacheVersion * 0x9E3779B97F4A7C15ull;
 		wchar_t dir[MAX_PATH];
@@ -599,6 +604,41 @@ namespace StereoSinglePass {
 		std::string asmText = BinaryToAsmText(bytecode, length, false);
 		if (asmText.empty()) {
 			sFailedDecompile++;
+			return;
+		}
+
+		if (NextGen::Active()) {
+			std::string text;
+			const auto result = StereoAsmPatch::Patch(asmText, &text);
+			if (result != StereoAsmPatch::Result::Patched) {
+				if (result == StereoAsmPatch::Result::NoPosition) sSkippedNoPosition++;
+				else if (result == StereoAsmPatch::Result::AlreadyArrayed) sSkippedAlreadyStereo++;
+				else sFailedDecompile++;
+				return;
+			}
+			std::vector<char> assembly(text.begin(), text.end());
+			std::vector<byte> patchedCode;
+			std::vector<AssemblerParseError> errors;
+			HRESULT hr = E_FAIL;
+			try { hr = AssembleFluganWithSignatureParsing(&assembly, &patchedCode, &errors); }
+			catch (const std::exception &) { hr = E_FAIL; }
+			if (FAILED(hr) || !errors.empty() || patchedCode.empty()) {
+				if (++sFailedCompile <= 5)
+					NextGen::Log("single pass: assembly failed: %s\n", errors.empty() ? "exception" : errors[0].what());
+				return;
+			}
+			ID3D11VertexShader *variant = NULL;
+			hr = device->CreateVertexShader(patchedCode.data(), patchedCode.size(), NULL, &variant);
+			negative.armed = false;
+			if (FAILED(hr) || !variant) {
+				sFailedCompile++;
+				return;
+			}
+			if (cacheable)
+				WriteVariantCache(cachePath, patchedCode.data(), patchedCode.size());
+			InsertVariant(created, variant, generation);
+			QueryPerformanceCounter(&t1);
+			sPatchTicks += t1.QuadPart - t0.QuadPart;
 			return;
 		}
 
@@ -850,6 +890,18 @@ namespace StereoSinglePass {
 			}
 		}
 		refl->Release();
+		if (NextGen::Active()) {
+			// An unreadable program keeps the "samples anything" mask, which only
+			// costs an extra pass. An empty one would fold passes that read the
+			// other eye's scene. cb12 is cb_light in all 53 lights of both builds.
+			DxbcResourceSlots::Slots slots;
+			if (DxbcResourceSlots::Read(bytecode, length, slots)) {
+				mask = slots.textures;
+				deferredLight = (slots.constantBuffers & (1u << 12)) != 0;
+			} else {
+				mask = 0xFFFFFFFFu;
+			}
+		}
 
 		EnsureLock();
 		EnterCriticalSection(&sLock);
@@ -1147,6 +1199,14 @@ namespace StereoSinglePass {
 
 		accMs = 0.0;
 		accFrames = 0;
+	}
+
+	void PatchCounts(unsigned out[4])
+	{
+		out[0] = sPatched;
+		out[1] = sSkippedNoPosition;
+		out[2] = sSkippedAlreadyStereo;
+		out[3] = sFailedDecompile + sFailedCompile;
 	}
 
 	void ReportPatchStats()

@@ -158,7 +158,7 @@ static void Install()
     if (attempted)
         return;
     attempted = true;
-    auto *base = reinterpret_cast<BYTE *>(GetModuleHandleW(nullptr));
+    auto *base = reinterpret_cast<BYTE *>(MetroLegacyImage());
     if (!base)
         return;
     auto *workerCall = base + 0xe10ff;

@@ -259,7 +259,7 @@ bool GetNativeCameraRenderCredit(const float *view, float *yaw, float *pitch, bo
 static void InstallNativeCameraCreditAdapter()
 {
     using namespace CameraCreditAdapter;
-    module = (BYTE *)GetModuleHandleA(NULL);
+    module = (BYTE *)MetroLegacyImage();
     struct Hook { DWORD_PTR rva; const BYTE *bytes; unsigned length; LPVOID *original; LPVOID replacement; };
     static const BYTE b[] = {0x48,0x83,0xEC,0x38,0x41,0x0F,0x28,0x21};
     static const BYTE c[] = {0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20};

@@ -11,6 +11,8 @@
 //  HackerContext <- ID3D11DeviceContext1 <- ID3D11DeviceContext <- ID3D11DeviceChild <- IUnknown
 
 #include "HackerContext.h"
+#include "NextGenImage.h"
+#include "NextGenTrace.h"
 #include <array>
 #include "HolsteredWeaponAssets.h"
 #if defined(METRO_SHARED_BODY_GRAB)
@@ -2450,7 +2452,7 @@ static void DumpFireCodeOnce()
 		return;
 	sDone = true;
 
-	const unsigned char *base = (const unsigned char *)GetModuleHandleA(NULL);
+	const unsigned char *base = (const unsigned char *)MetroLegacyImage();
 	if (!base) {
 		LogInfo("VRPose fire: CODEDUMP failed - no module base\n");
 		return;
@@ -2508,7 +2510,7 @@ static void DumpFovStringsOnce()
 		return;
 	sDone = true;
 
-	const unsigned char *base = (const unsigned char *)GetModuleHandleA(NULL);
+	const unsigned char *base = (const unsigned char *)MetroLegacyImage();
 	if (!base)
 		return;
 
@@ -13375,7 +13377,7 @@ STDMETHODIMP HackerContext::Map(THIS_
 	const auto readStart = MapType == D3D11_MAP_READ && VRDiagnostics::Recording() ? VRDiagnostics::Ticks() : 0;
     hr = mOrigContext1->Map(pResource, Subresource, MapType, MapFlags, pMappedResource);
     if (readStart) {
-        static const auto base = (uintptr_t)GetModuleHandleW(nullptr);
+        static const auto base = (uintptr_t)MetroLegacyImage();
         VRDiagnostics::Count(uintptr_t(_ReturnAddress())-base == 0x7e8fba ? VRDiagnostics::DepthMap : VRDiagnostics::ReadMap, readStart);
     }
 	const LONGLONG mapDriverDone = TicksNow();
@@ -13438,14 +13440,14 @@ STDMETHODIMP HackerContext::Map(THIS_
 		}
 	}
 	if (!sTrackedVRSlots[1].buffer && !sBoundVSCB[1] && Subresource == 0 &&
-		haveBufferDesc && bd.ByteWidth == 352 && (bd.BindFlags & D3D11_BIND_CONSTANT_BUFFER))
+		haveBufferDesc && bd.ByteWidth == MetroCameraBytes() && (bd.BindFlags & D3D11_BIND_CONSTANT_BUFFER))
 		RecoverSceneConstantBindings(mOrigContext1, pResource);
 
 	// The tracked object and camera transforms read and patch the same
 	// DISCARD allocation multiple times. Keep those reads in cached memory.
 	// Never divert another resource while that slot is in use.
-	if (haveBufferDesc && (bd.ByteWidth == 208 || bd.ByteWidth == 352)) {
-		const unsigned index = bd.ByteWidth == 352;
+	if (haveBufferDesc && (bd.ByteWidth == 208 || bd.ByteWidth == MetroCameraBytes())) {
+		const unsigned index = bd.ByteWidth != 208;
 		auto &write = matrixWrites[index];
 		if (write.writeCombined != 0 && !write.resource && Subresource == 0
 			&& bd.Usage == D3D11_USAGE_DYNAMIC && bd.BindFlags == D3D11_BIND_CONSTANT_BUFFER
@@ -13773,6 +13775,8 @@ STDMETHODIMP_(void) HackerContext::Unmap(THIS_
 			const LONGLONG secStart = TicksNow();
 			PatchForBothEyes(tracked);
 			tracked.mappedData = NULL;
+			if (tracked.slot == 1)
+				RefreshEarlyObject();
 			const int sec = tracked.slot == 0 ? StereoTwin::kUnmapSecObject
 				: StereoTwin::kUnmapSecCamera;
 			StereoTwin::gUnmapSecTicks[sec] += TicksNow() - secStart;
@@ -13857,7 +13861,7 @@ STDMETHODIMP_(void) HackerContext::Unmap(THIS_
 		for (unsigned i = 0; i != 2; ++i) {
 			auto &write = matrixWrites[i];
 			if (write.resource != pResource) continue;
-			memcpy(write.destination, write.bytes, i ? 352 : 208);
+			memcpy(write.destination, write.bytes, i ? MetroCameraBytes() : 208);
 			write.resource = nullptr;
 			write.destination = nullptr;
 			activeMatrixWrites &= ~(1u << i);
@@ -14859,6 +14863,29 @@ static ID3D11RenderTargetView *sBoundRTVs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT
 static UINT sBoundRTVCount = 0;
 static ID3D11DepthStencilView *sBoundDSV = NULL;
 
+static void TraceDraw(const char *kind, UINT count, UINT instances, UINT start, INT base, UINT first,
+	UINT64 vs, UINT64 ps, const void *hs)
+{
+	D3D11_DEPTH_STENCIL_DESC depth = {};
+	depth.DepthEnable = TRUE;
+	depth.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+	depth.DepthFunc = D3D11_COMPARISON_LESS;
+	if (sCurrentDepthState) static_cast<ID3D11DepthStencilState *>(sCurrentDepthState)->GetDesc(&depth);
+	const auto &object = sTrackedVRSlots[0], &camera = sTrackedVRSlots[1];
+	const bool hasObject = object.buffer && sBoundVSCB[0] == object.buffer && object.eye0Bytes.size() >= 208;
+	const bool hasCamera = camera.buffer && sBoundVSCB[1] == camera.buffer && camera.eye0Bytes.size() >= 352;
+	const float *w = hasObject ? reinterpret_cast<const float *>(object.eye0Bytes.data()) : nullptr;
+	NextGenTrace::Line("%s n=%u i=%u s=%u b=%d f=%u vs=%016I64X ps=%016I64X hs=%d rt=%u:%p,%p,%p,%p ds=%p z=%d%d%d st=%d:%u vp=%.0fx%.0f vb=%p/%u+%u obj=%08X w=%.2f,%.2f,%.2f cam=%08X\n",
+		kind, count, instances, start, base, first, vs, ps, hs ? 1 : 0, sBoundRTVCount,
+		sBoundRTVCount > 0 ? sBoundRTVs[0] : nullptr, sBoundRTVCount > 1 ? sBoundRTVs[1] : nullptr,
+		sBoundRTVCount > 2 ? sBoundRTVs[2] : nullptr, sBoundRTVCount > 3 ? sBoundRTVs[3] : nullptr, sBoundDSV,
+		depth.DepthEnable, depth.DepthWriteMask, depth.DepthFunc, depth.StencilEnable, sOMStencilRef,
+		sRSViewport.Width, sRSViewport.Height, sIAVertexBuffers[1], sIAStrides[1], sIAOffsets[1],
+		hasObject ? NextGenTrace::Hash(object.eye0Bytes.data(), 208) : 0,
+		w ? w[3] : 0.f, w ? w[7] : 0.f, w ? w[11] : 0.f,
+		hasCamera ? NextGenTrace::Hash(camera.eye0Bytes.data(), 352) : 0);
+}
+
 static ID3D11RenderTargetView *sGBufferAlbedoRTV = nullptr;
 static ID3D11DepthStencilView *sGBufferSceneDSV = nullptr;
 static unsigned sGBufferAlbedoFrame = ~0u;
@@ -15764,6 +15791,61 @@ void HackerContext::SynchronizeEarlyNativeCamera(const void *objectData, UINT by
 	G->vrCurrentEye = eye;
 }
 
+// Next-Gen maps the first object packet of a frame before the camera packet, so
+// PatchMappedVRObjectData builds it with the head pose of the previous frame. The
+// depth prepass then disagrees with the material pass, whose depth test rejects
+// parts of those meshes and leaves the old picture there. Legacy avoids this in
+// SynchronizeEarlyNativeCamera, which needs native camera hooks not ported yet.
+// Rebuild that packet, from the engine's own bytes, once the camera is known.
+static unsigned char sNativeObjectPacket[208];
+static ID3D11Buffer *sNativeObjectBuffer = NULL;
+static float sNativeObjectView[12], sNativeObjectProjection[16];
+
+static void RememberNativeObject(ID3D11Buffer *buffer, const void *data, UINT bytes)
+{
+	sNativeObjectBuffer = NULL;
+	if (!NextGen::Active() || bytes != sizeof(sNativeObjectPacket)) return;
+	memcpy(sNativeObjectPacket, data, bytes);
+	memcpy(sNativeObjectView, G->vrCachedView3x4, sizeof(sNativeObjectView));
+	memcpy(sNativeObjectProjection, G->vrCachedProjection4x4, sizeof(sNativeObjectProjection));
+	sNativeObjectBuffer = buffer;
+}
+
+void HackerContext::RefreshEarlyObject()
+{
+	TrackedVRSlot &object = sTrackedVRSlots[0];
+	if (!NextGen::RefreshObjects() || !sNativeObjectBuffer || object.buffer != sNativeObjectBuffer
+		|| object.mappedData || !sLastCameraWriteWasMainPerspective
+		|| !G->vrStereoParamsValid || !G->vrHeadRotationValid
+		|| !(sRSViewport.Width > 0.0f && sRSViewport.Height > 0.0f)
+		|| sRSViewport.Width == sRSViewport.Height
+		|| BoundTargetsAreDepthOnly()) // the object patch leaves shadow casters alone
+		return;
+	if (!memcmp(sNativeObjectView, G->vrCachedView3x4, sizeof(sNativeObjectView))
+		&& !memcmp(sNativeObjectProjection, G->vrCachedProjection4x4, sizeof(sNativeObjectProjection)))
+		return;
+	// Only a packet the engine wrote for this same native camera: WV = V * W.
+	const float *native = reinterpret_cast<const float *>(sNativeObjectPacket);
+	float expected[12];
+	VRPose::Multiply3x4Affine(sDecalNativeView3x4, native, expected);
+	for (unsigned i = 0; i < 12; ++i)
+		if (!(fabsf(expected[i] - native[24 + i]) < 0.001f)) return;
+	D3D11_MAPPED_SUBRESOURCE mapped = {};
+	if (FAILED(mOrigContext1->Map(object.buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return;
+	alignas(16) unsigned char packet[sizeof(sNativeObjectPacket)];
+	memcpy(packet, sNativeObjectPacket, sizeof(packet));
+	object.holdsEye1 = false;
+	object.twinBytesShared = false;
+	object.mappedData = packet;
+	PatchForBothEyes(object);
+	object.mappedData = NULL;
+	memcpy(mapped.pData, packet, sizeof(packet));
+	mOrigContext1->Unmap(object.buffer, 0);
+	if (NextGenTrace::Active()) NextGenTrace::Line("REFRESH object\n");
+	static bool logged = false;
+	if (!logged) { logged = true; NextGen::Log("early object: first packet rebuilt with the current camera\n"); }
+}
+
 void HackerContext::PatchForBothEyes(TrackedVRSlot &tracked)
 {
 #if defined(METRO_SIGHT_CAPTURE)
@@ -15776,8 +15858,10 @@ void HackerContext::PatchForBothEyes(TrackedVRSlot &tracked)
 	if (!tracked.mappedData) {
 		return;
 	}
-	if (tracked.slot == 0)
+	if (tracked.slot == 0) {
 		SynchronizeEarlyNativeCamera(tracked.mappedData, tracked.byteWidth);
+		RememberNativeObject(tracked.buffer, tracked.mappedData, tracked.byteWidth);
+	}
 
 	// No twin set means no second eye to render, so this is just the
 	// original single-eye path.
@@ -17084,7 +17168,7 @@ bool HackerContext::BindTwinVertexPair()
 		return false;
 	const auto &object = sTrackedVRSlots[0];
 	const auto &camera = sTrackedVRSlots[1];
-	if (object.byteWidth != 208 || camera.byteWidth != 352)
+	if (object.byteWidth != 208 || camera.byteWidth != MetroCameraBytes())
 		return false;
 	for (const auto &slot : sTrackedVRSlots) {
 		if (!slot.eye1CB || !slot.twinBytesShared || slot.holdsEye1 || slot.eye1Dirty || !slot.eye1BoundPS
@@ -21833,6 +21917,7 @@ STDMETHODIMP_(void) HackerContext::End(THIS_
 	/* [annotation] */
 	__in  ID3D11Asynchronous *pAsync)
 {
+	if (NextGenTrace::Active()) NextGenTrace::Line("QEND %p\n", pAsync);
 	 mOrigContext1->End(pAsync);
 }
 
@@ -21859,6 +21944,8 @@ STDMETHODIMP HackerContext::GetData(THIS_
         pollStart = VRDiagnostics::Ticks();
     }
     HRESULT hr = mOrigContext1->GetData(pAsync, pData, DataSize, GetDataFlags);
+    if (NextGenTrace::Active()) NextGenTrace::Line("QGET %p hr=%08X value=%I64u\n", pAsync, hr,
+        hr == S_OK && pData ? (DataSize >= 8 ? *static_cast<UINT64 *>(pData) : DataSize >= 4 ? *static_cast<UINT32 *>(pData) : 0ull) : 0ull);
     if (pollStart) VRDiagnostics::Count(occlusion ? VRDiagnostics::Occlusion : VRDiagnostics::Poll, pollStart);
 
 	// OCCLUSION QUERIES: report everything as fully visible.
@@ -21923,6 +22010,7 @@ STDMETHODIMP_(void) HackerContext::SetPredication(THIS_
 	/* [annotation] */
 	__in  BOOL PredicateValue)
 {
+	if (NextGenTrace::Active()) NextGenTrace::Line("PRED %p %d\n", pPredicate, PredicateValue);
 	// PREDICATED RENDERING: the other way an engine culls by occlusion, and
 	// the one that would explain the last result.
 	//
@@ -22070,6 +22158,7 @@ STDMETHODIMP_(void) HackerContext::Dispatch(THIS_
 	/* [annotation] */
 	__in  UINT ThreadGroupCountZ)
 {
+	if (NextGenTrace::Active()) NextGenTrace::Line("CS %u,%u,%u cs=%016I64X\n", ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ, mCurrentComputeShader);
 	VRPERF_HOOK(kHookDraw);
 	DispatchContext context{ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ};
 
@@ -22431,6 +22520,7 @@ STDMETHODIMP_(void) HackerContext::CopyResource(THIS_
 	/* [annotation] */
 	__in  ID3D11Resource *pSrcResource)
 {
+	if (NextGenTrace::Active()) NextGenTrace::Line("COPY %p<-%p\n", pDstResource, pSrcResource);
 	InvalidateWrittenBuffer(mContextTypeImmediate, pDstResource);
 	VRPERF_HOOK(kHookClearCopy);
 	if (kResolutionDiagnosticsEnabled)
@@ -22583,6 +22673,7 @@ STDMETHODIMP_(void) HackerContext::ClearDepthStencilView(THIS_
 	/* [annotation] */
 	__in  UINT8 Stencil)
 {
+	if (NextGenTrace::Active()) NextGenTrace::Line("CLDS %p flags=%u z=%.3f s=%u\n", pDepthStencilView, ClearFlags, Depth, Stencil);
 	VRPERF_HOOK(kHookClearCopy);
 	if (StereoCensus::gActive)
 		StereoCensus::NoteClear(true);
@@ -22681,6 +22772,7 @@ STDMETHODIMP_(void) HackerContext::ExecuteCommandList(THIS_
 	__in  ID3D11CommandList *pCommandList,
 	BOOL RestoreContextState)
 {
+	if (NextGenTrace::Active()) NextGenTrace::Line("CMDLIST %p\n", pCommandList);
 	++HandMesh::writes;
 	for (auto &tracked : sTrackedVRSlots)
 		tracked.twinUpload.Invalidate();
@@ -25269,6 +25361,7 @@ STDMETHODIMP_(void) HackerContext::DrawIndexed(THIS_
 	/* [annotation] */
 	__in  INT BaseVertexLocation)
 {
+	if (NextGenTrace::Active()) TraceDraw("DI", IndexCount, 1, StartIndexLocation, BaseVertexLocation, 0, mCurrentVertexShader, mCurrentPixelShader, mCurrentHullShaderHandle);
 	VRPERF_HOOK(kHookDraw);
     ObservePlayerLaserOwnerFrame();
     WorldViewmodelDepth worldDepth(mOrigContext1,true);
@@ -25610,6 +25703,7 @@ STDMETHODIMP_(void) HackerContext::Draw(THIS_
 	/* [annotation] */
 	__in  UINT StartVertexLocation)
 {
+	if (NextGenTrace::Active()) TraceDraw("D", VertexCount, 1, StartVertexLocation, 0, 0, mCurrentVertexShader, mCurrentPixelShader, mCurrentHullShaderHandle);
 	VRPERF_HOOK(kHookDraw);
 	MaybeStartMuzzleFlashFrameAnalysis(this);
 	NoteGasMaskVisualProbeDraw("Draw", VertexCount, 1, StartVertexLocation, 0,
@@ -29545,6 +29639,7 @@ STDMETHODIMP_(void) HackerContext::DrawIndexedInstanced(THIS_
 	/* [annotation] */
 	__in  UINT StartInstanceLocation)
 {
+	if (NextGenTrace::Active()) TraceDraw("DII", IndexCountPerInstance, InstanceCount, StartIndexLocation, BaseVertexLocation, StartInstanceLocation, mCurrentVertexShader, mCurrentPixelShader, mCurrentHullShaderHandle);
 	VRPERF_HOOK(kHookDraw);
     // The title character shares geometry with a moving background NPC.
     // At some head angles they are batched. Use the authored uniform scale
@@ -30291,7 +30386,7 @@ STDMETHODIMP_(void) HackerContext::DrawIndexedInstanced(THIS_
 		if (matched && InterlockedCompareExchange(&sVisibilityStackCaptured, 1, 0) == 0) {
 			void *frames[32] = {};
 			const USHORT count = CaptureStackBackTrace(0, ARRAYSIZE(frames), frames, NULL);
-			BYTE *moduleBase = (BYTE *)GetModuleHandleA(NULL);
+			BYTE *moduleBase = (BYTE *)MetroLegacyImage();
 			SIZE_T imageSize = 0;
 			if (moduleBase) {
 				const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)moduleBase;
@@ -31805,6 +31900,7 @@ STDMETHODIMP_(void) HackerContext::DrawInstanced(THIS_
 	/* [annotation] */
 	__in  UINT StartInstanceLocation)
 {
+	if (NextGenTrace::Active()) TraceDraw("DN", VertexCountPerInstance, InstanceCount, StartVertexLocation, 0, StartInstanceLocation, mCurrentVertexShader, mCurrentPixelShader, mCurrentHullShaderHandle);
 	VRPERF_HOOK(kHookDraw);
 	MaybeStartMuzzleFlashFrameAnalysis(this);
 	NoteGasMaskVisualProbeDraw("DrawInstanced", VertexCountPerInstance,
@@ -31958,8 +32054,19 @@ STDMETHODIMP_(void) HackerContext::OMSetRenderTargets(THIS_
 	// Deliberately independent of IsSceneResolution, which disagrees with
 	// Metro's applied canvas after a runtime SSAA change or when the setter
 	// hook is absent. 2D loading screens never bind three colour targets.
-	if (NumViews == 3 && pDepthStencilView && !sHighResolutionOverlayTargetBound &&
+	// Next-Gen fills four.
+	if (NumViews == (NextGen::Active() ? 4u : 3u) && pDepthStencilView && !sHighResolutionOverlayTargetBound &&
 		sCurrentRTWidth >= 640 && sCurrentRTHeight >= 360) {
+		static bool sNextGenGBufferLogged = false;
+		if (NextGen::Active() && !sNextGenGBufferLogged) {
+			sNextGenGBufferLogged = true;
+			for (UINT i = 0; i < NumViews; ++i) {
+				D3D11_RENDER_TARGET_VIEW_DESC view = {};
+				if (effectiveRTVs && effectiveRTVs[i]) effectiveRTVs[i]->GetDesc(&view);
+				NextGen::Log("G-buffer: target %u format=%d size=%ux%u\n", i, (int)view.Format,
+					(unsigned)sCurrentRTWidth, (unsigned)sCurrentRTHeight);
+			}
+		}
 		VRPose::NotifyGBufferRendered(G->frame_no);
 		sGBufferAlbedoRTV = effectiveRTVs[2];
 		sGBufferSceneDSV = pDepthStencilView;
@@ -32131,6 +32238,7 @@ STDMETHODIMP_(void) HackerContext::DrawIndexedInstancedIndirect(THIS_
 	/* [annotation] */
 	__in  UINT AlignedByteOffsetForArgs)
 {
+	if (NextGenTrace::Active()) TraceDraw("DIIND", AlignedByteOffsetForArgs, 0, 0, 0, 0, mCurrentVertexShader, mCurrentPixelShader, mCurrentHullShaderHandle);
 	VRPERF_HOOK(kHookDraw);
 	DrawContext c = DrawContext(DrawCall::DrawIndexedInstancedIndirect, 0, 0, 0, 0, 0, 0, &pBufferForArgs, AlignedByteOffsetForArgs);
 	BeforeDraw(c);
@@ -32161,6 +32269,7 @@ STDMETHODIMP_(void) HackerContext::ClearRenderTargetView(THIS_
 	/* [annotation] */
 	__in  const FLOAT ColorRGBA[4])
 {
+	if (NextGenTrace::Active()) NextGenTrace::Line("CLRT %p %.3f,%.3f,%.3f,%.3f\n", pRenderTargetView, ColorRGBA[0], ColorRGBA[1], ColorRGBA[2], ColorRGBA[3]);
 	VRPERF_HOOK(kHookClearCopy);
 	if (StereoCensus::gActive)
 		StereoCensus::NoteClear(false);

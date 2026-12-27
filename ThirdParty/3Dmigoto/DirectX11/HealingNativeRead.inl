@@ -1,6 +1,6 @@
 // Equipment cache type 7, confirmed by native count/pickup/consumption paths
 // and live inventory transitions 0x1f (five) -> 0x1b (four).
-static const BYTE* const sHealingNativeBase=(const BYTE*)GetModuleHandleA(NULL);
+static const BYTE* const sHealingNativeBase=(const BYTE*)MetroLegacyImage();
 static bool ReadHealingInventory(void* player,unsigned* bits)
 {
     const BYTE* const base=sHealingNativeBase;

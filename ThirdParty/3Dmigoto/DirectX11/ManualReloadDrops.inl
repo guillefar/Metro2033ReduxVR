@@ -82,7 +82,7 @@ static bool Available(){return InterlockedCompareExchange(&readyPublished,0,0)!=
 static bool Context(){
     if(nativeFrame==G->frame_no)return nativeValid;nativeFrame=G->frame_no;
     if(WorldCollisionRuntime::contextFrame==G->frame_no&&WorldCollisionRuntime::contextValid){dropContext=WorldCollisionRuntime::native;return nativeValid=true;}
-    static const auto game=reinterpret_cast<const BYTE*>(GetModuleHandleA(nullptr));
+    static const auto game=reinterpret_cast<const BYTE*>(MetroLegacyImage());
     const auto physics=reinterpret_cast<const BYTE*>(originalCore);
     return nativeValid=WorldCollisionNative::Read(dropContext,game,physics);
 }
@@ -234,7 +234,7 @@ static std::uint64_t ManualReloadEngineLifetime(std::uintptr_t player){
         AcquireSRWLockShared(&WorldCollisionRuntime::lock);
         if(WorldCollisionRuntime::contextFrame==G->frame_no&&WorldCollisionRuntime::contextValid){native=WorldCollisionRuntime::native;valid=true;}
         ReleaseSRWLockShared(&WorldCollisionRuntime::lock);if(valid&&reinterpret_cast<std::uintptr_t>(native.player)!=player)valid=false;
-        static const auto game=reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));static const BYTE* core=nullptr;if(!core)core=reinterpret_cast<const BYTE*>(GetModuleHandleW(L"PhysX3_x64.dll"));
+        static const auto game=reinterpret_cast<const BYTE*>(MetroLegacyImage());static const BYTE* core=nullptr;if(!core)core=reinterpret_cast<const BYTE*>(GetModuleHandleW(L"PhysX3_x64.dll"));
         if(!valid)valid=WorldCollisionNative::Read(native,game,core);
         if(!valid||reinterpret_cast<std::uintptr_t>(native.player)!=player){ReleaseSRWLockExclusive(&lifetimeLock);return 0;}
         if((lifetimePlayer&&lifetimePlayer!=player)||(lifetimeController&&lifetimeController!=native.controller))InterlockedIncrement64(&engineLifetime);

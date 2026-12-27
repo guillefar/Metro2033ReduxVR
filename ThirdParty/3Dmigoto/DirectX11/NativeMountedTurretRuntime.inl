@@ -411,7 +411,7 @@ static void HookPlatformUpdate(void* object,unsigned ms){
 }
 static void Initialize(){
     if(attempted)return;attempted=true;
-    const auto base=reinterpret_cast<const BYTE*>(GetModuleHandleA(nullptr));
+    const auto base=reinterpret_cast<const BYTE*>(MetroLegacyImage());
     if(!api.Initialize(base))return;
     HMODULE module=nullptr;wchar_t path[MAX_PATH]={};
     if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,

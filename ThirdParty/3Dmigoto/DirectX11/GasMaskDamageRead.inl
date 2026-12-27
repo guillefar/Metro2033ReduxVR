@@ -1,6 +1,6 @@
 // Included inside VRPose. Read only the verified, already-populated native
 // equipment cache. Never invoke its lazy getter, scan objects or alter health.
-static const BYTE* const sGasMaskDamageModule=(const BYTE*)GetModuleHandleA(NULL);
+static const BYTE* const sGasMaskDamageModule=(const BYTE*)MetroLegacyImage();
 static bool ReadGasMaskCracked(void* player)
 {
     const BYTE* const base=sGasMaskDamageModule;

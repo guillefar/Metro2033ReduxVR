@@ -1,4 +1,5 @@
 #include "D3D11Wrapper.h"
+#include "NextGenImage.h"
 
 #include "log.h"
 #include "Globals.h"
@@ -453,6 +454,9 @@ PFN_D3D11ON12_CREATE_DEVICE _D3D11On12CreateDevice;
 
 static void RequireLegacyMetro()
 {
+	// Next-Gen has its own, separately verified path.
+	if (NextGen::Active())
+		return;
 	// This proxy also serves unrelated Direct3D tools. Gate Metro from the
 	// first graphics entry point, before applying any executable-specific VR hooks.
 	static const bool checked = [] {
@@ -966,7 +970,7 @@ void ApplyVRPadBindings(void* context, unsigned char requested) {
 void InstallMotionPresetGuard() {
     static volatile LONG attempted = 0;
     if (InterlockedCompareExchange(&attempted, 1, 0)) return;
-    auto base = reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr));
+    auto base = reinterpret_cast<unsigned char*>(MetroLegacyImage());
     // Validate the caller's index transfer, call target and separate string
     // update, plus the callee's byte index and 24-byte binding table stride.
     const unsigned char caller[] = {0x8b,0xd3,0xe8,0x6a,0x02,0,0,0x48,0x8d,0x4e,0x18};
@@ -1002,7 +1006,7 @@ void InstallLegacyGraphicsGuard() {
     static volatile LONG attempted = 0;
     if (InterlockedCompareExchange(&attempted, 1, 0)) return;
     LegacyGraphicsCompatibility::Target target;
-    if (!LegacyGraphicsCompatibility::ReadTarget((unsigned char*)GetModuleHandleW(NULL), target)) {
+    if (!LegacyGraphicsCompatibility::ReadTarget((unsigned char*)MetroLegacyImage(), target)) {
         // An overlay can probe D3D before the protected executable has finished
         // initializing. Retry at a later device creation; never patch unverified code.
         InterlockedExchange(&attempted, 0);

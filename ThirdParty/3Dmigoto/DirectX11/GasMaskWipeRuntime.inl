@@ -8,7 +8,7 @@ static void ClearNativeGasMaskParticles(void* player)
         0x48,0x8b,0x48,0x08,0x48,0x8b,0x01,0x48,0xff,0xa0,0x38,0x01,0x00,0x00
     };
     static constexpr BYTE hudThunk[] = {0x48,0x83,0xc1,0x68,0xe9,0xf7,0x1c,0x11,0x00};
-    const auto* base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+    const auto* base = reinterpret_cast<const BYTE*>(MetroLegacyImage());
     if (!base || !player) return;
     __try {
         if (memcmp(base + 0x1F5C40, entry, sizeof(entry))

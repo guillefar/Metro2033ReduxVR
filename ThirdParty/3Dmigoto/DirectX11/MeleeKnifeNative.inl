@@ -2,7 +2,7 @@
 // stick attack and an animation-free, bounded floor strike. The engine retains
 // collision masks, native knife damage, hit materials, ownership and effects.
 #include "MeleeKnifeContact.h"
-static BYTE* const sMeleeBase=(BYTE*)GetModuleHandleA(NULL);
+static BYTE* const sMeleeBase=(BYTE*)MetroLegacyImage();
 static BYTE* NativeMeleeActor(void* player){
     if(!player||!sMeleeBase)return nullptr;
     __try {

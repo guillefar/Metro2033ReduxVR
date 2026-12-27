@@ -42,7 +42,7 @@ static void InstallWorldWeaponUse(BYTE* base);
 static bool Initialize(){
     if(attempted)return api.image!=nullptr;
     attempted=true;
-    auto* base=reinterpret_cast<BYTE*>(GetModuleHandleA(nullptr));
+    auto* base=reinterpret_cast<BYTE*>(MetroLegacyImage());
     const auto* physics=reinterpret_cast<const BYTE*>(GetModuleHandleA("PhysX3_x64.dll"));
     if(!base||!physics)return false;
     static const BYTE assign[]={0x40,0x53,0x48,0x83,0xec,0x20,0x48,0x8b,0xd9,0x48,0x85,0xd2};

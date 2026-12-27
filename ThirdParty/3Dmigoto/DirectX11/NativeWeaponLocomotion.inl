@@ -68,7 +68,7 @@ static void Apply(void* hud,const void* parent,float turn) {
 static void InstallNativeWeaponLocomotion() {
     static bool attempted=false;
     if(attempted)return;
-    BYTE* module=reinterpret_cast<BYTE*>(GetModuleHandleA(nullptr));
+    BYTE* module=reinterpret_cast<BYTE*>(MetroLegacyImage());
     if(!module)return;
     attempted=true;
     using namespace WeaponLocomotionNative;

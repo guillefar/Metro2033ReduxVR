@@ -455,7 +455,7 @@ private:
 		ID3D11Resource *resource = nullptr;
 		void *destination = nullptr;
 		int writeCombined = -1;
-		alignas(16) unsigned char bytes[352];
+		alignas(16) unsigned char bytes[512];
 	};
 	MatrixWrite matrixWrites[2]; // object cb0 and camera cb1
 	unsigned activeMatrixWrites = 0;
@@ -623,6 +623,7 @@ public:
 	void ResetStereoModeState();
 	void PatchForBothEyes(struct TrackedVRSlot &tracked);
 	void SynchronizeEarlyNativeCamera(const void *objectData, UINT bytes);
+	void RefreshEarlyObject();
 
 	// Skinned characters store bone matrices as view x bone, so the eye
 	// offset has to be applied to the palette itself. See HackerContext.cpp.

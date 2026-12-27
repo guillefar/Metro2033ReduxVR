@@ -235,7 +235,7 @@ static void InstallSharedWeaponInput(){
     static bool attempted=false;
     if(attempted)return;
     attempted=true;
-    const auto* image=reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+    const auto* image=reinterpret_cast<const BYTE*>(MetroLegacyImage());
     if(!image)return;
     static const BYTE inputBytes[]={0x48,0x89,0x5c,0x24,8,0x48,0x89,0x6c,0x24,0x10,0x48,0x89};
     static const BYTE baseBytes[]={0x48,0x89,0x74,0x24,0x20,0x57,0x41,0x54,0x41,0x57,0x48,0x83,0xec,0x20};
